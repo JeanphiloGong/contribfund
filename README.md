@@ -4,6 +4,12 @@ ContribFund 面向长期协作的 Git 仓库。开发者提交的 Pull Request�
 
 当前阶段为方案记录。首版目标是在一个 Gitea 仓库跑通份额发行，并在 Aevum Testnet 用 `tUSD8` 完成一次部分兑换。[项目仓库](https://github.com/JeanphiloGong/contribfund)
 
+## 首版的兑换边界
+
+ContribFund 自己提供仓库份额和 `tUSD8` 的兑换入口。维护者创建项目后，先公布份额规则并向该项目的 Aevum 合约注入 `tUSD8` 储备。规则生效、储备到账、贡献者取得份额后，贡献者就可以在 ContribFund 发起部分兑换。合约扣减兑换数量并把 `tUSD8` 转给贡献者，剩余份额继续留在钱包或项目账本中。
+
+首版不依赖 OKX 上币，也不依赖 DEX 流动性池。OKX 现货交易和外部 DEX 市场属于未来可能增加的路径，仓库内的直接赎回先满足比赛需要的稳定币支付闭环。当前使用的是 Aevum Testnet 的测试币 `tUSD8`，它是 6 位小数的 ERC-20。测试网 Chain ID 为 `44005`，`tUSD8` 合约地址为 `0x456569838f1d43009A91ebA4263147Afd7233483`。测试网份额用于验证持有、兑换和余额变化，不能在本阶段承诺真实股票权利或现实市场价值。[Aevum Builder Challenge](https://qday.io/builder-challenge) · [Aevum 开发指南](https://qday.io/build)
+
 ## 一个贡献者怎样获得和使用份额
 
 1. 维护者为仓库公布哪些合并可以获得份额、每次发多少、份额如何兑换，并向 Aevum 合约存入 `tUSD8`。
