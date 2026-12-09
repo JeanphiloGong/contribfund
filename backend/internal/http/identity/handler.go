@@ -35,6 +35,7 @@ func (h *Handler) Routes() chi.Router {
 	r := chi.NewRouter()
 	r.Get("/api/v1/auth/gitea/start", h.Start)
 	r.Get("/api/v1/auth/gitea/callback", h.Callback)
+	r.With(RequireAuthenticatedSession(h.Store, h.Now)).Get("/api/v1/me", h.CurrentUser)
 	return r
 }
 
