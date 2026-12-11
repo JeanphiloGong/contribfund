@@ -1,109 +1,90 @@
 # ContribFund
 
-ContribFund 面向长期协作的 Git 仓库。开发者提交的 Pull Request（PR）经审核并合并后，按仓库维护者公开的规则获得项目贡献份额。贡献者可以继续持有份额，也可以按规则用部分份额兑换稳定币。份额既记录开发者在特定项目中的持续参与，也可以承载兑换和未来分配等权益。
+ContribFund lets repository maintainers award on-chain shares to contributors after reviewing merged pull requests. Contributors can hold their shares or redeem part of their balance for tUSD8 on Aevum Testnet.
 
-当前阶段为方案记录。首版目标是在一个 Gitea 仓库跑通份额发行，并在 Aevum Testnet 用 `tUSD8` 完成一次部分兑换。[项目仓库](https://github.com/JeanphiloGong/contribfund)
+A maintainer creates a repository in ContribFund and can browse it as soon as Gitea finishes provisioning. ContribFund deploys a separate `ContribShare` contract asynchronously. After the maintainer funds it, the app verifies PR merges, reads the repository's share rules, and records the maintainer's award. The maintainer signs the issuance with their wallet. The contract prevents a second issuance for the same contribution and redeems shares at 1:1 against the tUSD8 reserve. The demo uses testnet assets.
 
-## 首版的兑换边界
+## Aevum Testnet demo
 
-ContribFund 自己提供仓库份额和 `tUSD8` 的兑换入口。维护者创建项目后，先公布份额规则并向该项目的 Aevum 合约注入 `tUSD8` 储备。规则生效、储备到账、贡献者取得份额后，贡献者就可以在 ContribFund 发起部分兑换。合约扣减兑换数量并把 `tUSD8` 转给贡献者，剩余份额继续留在钱包或项目账本中。
+### Build and test
 
-首版不依赖 OKX 上币，也不依赖 DEX 流动性池。OKX 现货交易和外部 DEX 市场属于未来可能增加的路径，仓库内的直接赎回先满足比赛需要的稳定币支付闭环。当前使用的是 Aevum Testnet 的测试币 `tUSD8`，它是 6 位小数的 ERC-20。测试网 Chain ID 为 `44005`，`tUSD8` 合约地址为 `0x456569838f1d43009A91ebA4263147Afd7233483`。测试网份额用于验证持有、兑换和余额变化，不能在本阶段承诺真实股票权利或现实市场价值。[Aevum Builder Challenge](https://qday.io/builder-challenge) · [Aevum 开发指南](https://qday.io/build)
+Use Node.js 22, the Go version in [backend/go.mod](backend/go.mod), Foundry, PostgreSQL 16, and Gitea 1.24.6.
 
-## 首版对象和边界
+```sh
+git submodule update --init --recursive
+(cd contracts && forge test && forge build)
+(cd backend && go test -race ./...)
+(cd web && npm ci)
+```
 
-| 对象 | 首版含义 |
+### Configure the services
+
+Create an empty PostgreSQL database and apply the migrations from the repository root.
+
+```sh
+for migration in backend/migrations/*.sql; do
+  psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$migration" || exit 1
+done
+```
+
+Create two Gitea accounts for the demo maintainer and contributor. Register a confidential OAuth application with callback `<WEB_ORIGIN>/api/v1/auth/gitea/callback`. Create an admin API token for ContribFund to provision user-owned repositories and make PR calls under the authenticated Gitea identity. In Gitea, configure a system webhook for Pull Request events with JSON content. Its URL must reach the API's `/api/v1/integrations/gitea/webhooks` and its secret must match `GITEA_WEBHOOK_SECRET`.
+
+| Go API environment variable | Value |
 | --- | --- |
-| 项目 | 一个登记到 ContribFund 的 Gitea 仓库，拥有自己的规则、份额余额和 `tUSD8` 储备 |
-| 维护者 | 创建项目、公布规则、注入储备并确认哪些合并贡献可以发行份额的人 |
-| 贡献者 | 通过 Gitea 账号参与仓库开发，并把收取份额的钱包绑定到自己的身份 |
-| 贡献事件 | 一条已经合并的 PR，以及它对应的 `merge_commit_sha` |
-| 项目份额 | 归属于特定项目的链上余额，记录贡献者可以继续持有或按规则兑换的数量 |
-| `tUSD8` 储备 | 项目合约中专门用于份额兑换的测试稳定币余额 |
+| `DATABASE_URL` | PostgreSQL connection URL |
+| `HTTP_ADDR` | API listen address, default `127.0.0.1:8080` |
+| `WEB_ORIGIN` | The public HTTPS origin of the Next.js site, or `http://localhost:3000` for development |
+| `GITEA_API_ORIGIN` | Gitea base URL |
+| `GITEA_ADMIN_TOKEN` | Gitea service administrator token |
+| `GITEA_WEBHOOK_SECRET` | Secret shared with the Gitea webhook |
+| `GITEA_CLIENT_ID`, `GITEA_CLIENT_SECRET` | Confidential OAuth application credentials |
+| `GITEA_AUTH_URL` | Gitea URL ending in `/login/oauth/authorize` |
+| `GITEA_TOKEN_URL` | Gitea URL ending in `/login/oauth/access_token` |
+| `GITEA_USER_URL` | Gitea URL ending in `/api/v1/user` |
+| `GITEA_REDIRECT_URL` | Registered callback URL on the Next.js origin |
+| `AEVUM_RPC_URL` | `https://rpc-test.qday.info` |
+| `TUSD8_ADDRESS` | `0x456569838f1d43009A91ebA4263147Afd7233483` |
+| `AEVUM_DEPLOYER_KEY` | Private key of the dedicated, funded testnet deployer |
+| `CONTRIBSHARE_ARTIFACT` | Absolute path to `contracts/out/ContribShare.sol/ContribShare.json` |
 
-项目创建完成后，必须先有生效规则和足额储备，贡献者才可以使用兑换入口。首版建议在储备准备好以前不确认可兑换份额，避免出现已经发行却没有支付来源的余额。一个项目的份额只代表该项目规则定义的权益，不能自动转换成平台份额或其他仓库的份额。
+Start the Go API with the values above. In a second terminal, configure the Next.js rewrite to reach that API. Set these Next.js variables before building the front end.
 
-## 份额发行的可验证链路
+```sh
+# API terminal
+(cd backend && go run ./cmd/api)
 
-1. 维护者登记 Gitea 仓库，设置规则版本、每次贡献的份额数量和兑换规则，并向对应项目合约转入 `tUSD8`。
-2. 贡献者用钱包签名一次绑定消息，把 Gitea 账号、项目标识和收款地址关联起来。绑定关系要能被服务端和合约读取或核验。
-3. 贡献者提交 PR，维护者审核并合并。Webhook 只负责通知，服务端还要通过 Gitea API 读取 PR 当前状态、目标仓库、作者和 `merge_commit_sha`。
-4. 授权签发者按规则生成份额凭证。凭证至少绑定项目、PR、合并提交、贡献者钱包、份额数量和规则版本，避免同一个合并结果换一个请求再次发行。
-5. 合约验证签名和凭证唯一标识，确认项目规则仍生效后增加贡献者的份额余额。相同项目和相同合并提交的凭证只能成功一次。
+# Web terminal
+export CONTRIBFUND_API_ORIGIN=http://127.0.0.1:8080
+export NEXT_PUBLIC_AEVUM_RPC_URL=https://rpc-test.qday.info
+(cd web && npm run build && npm start)
+```
 
-首版可以用 `projectId + merge_commit_sha` 形成贡献事件标识，规则版本再作为签名域的一部分。这样同一 PR 即使被重复发送 Webhook、重复点击领取或由多个服务进程同时处理，也只会产生一次份额发行。
+For a local rehearsal, run `anvil --chain-id 44005` and deploy `test/ContribShare.t.sol:MockTUSD8` using Foundry. Set both RPC variables to the Anvil URL, set `TUSD8_ADDRESS` to the mock address, and mint test tokens to the maintainer. The deployer and both signing wallets need native test gas. [Aevum developer guide](https://qday.io/build)
 
-## 份额兑换模型
+### Walk through one repository
 
-贡献者发起部分兑换时，合约执行下面的顺序：
+1. Log in as the maintainer, bind an Aevum Testnet wallet, and create a repository in ContribFund. The repository page displays the contract address and deployment receipt after confirmation.
+2. Commit the rules below on the repository's default branch. Use the maintainer's numeric `giteaUserId` from `/api/v1/me` in place of `17`. Grant the contributor write access to the demo repository.
+3. Deposit 10 tUSD8 from the maintainer wallet. The browser requests an ERC-20 allowance if required and then submits the deposit.
+4. Log in as the contributor and bind a separate wallet. Push changes to two branches and open two PRs from the ContribFund repository page. As maintainer, review and merge the PRs, then enter a reason and sign awards of 3 shares and 1.5 shares.
+5. On the same project page, the contributor redeems 1.2 shares. With no previous activity, the contributor retains 3.3 shares and receives 1.2 tUSD8. The treasury holds 8.8 tUSD8.
 
-1. 读取项目当前生效的兑换规则和贡献者份额余额。
-2. 计算本次兑换需要支付的 `tUSD8` 数量。
-3. 检查贡献者余额和项目储备都足够。
-4. 扣减份额，减少项目可用储备，并把 `tUSD8` 转给贡献者。
-5. 记录项目、钱包、兑换份额、支付数量和交易事件，供页面和 Explorer 查询。
+The amounts in `.contribfund/rules.yaml` use six decimal places.
 
-首版建议使用固定兑换率，例如 1 份兑换 1 `tUSD8`，先验证部分兑换和剩余余额。以后可以让兑换率按照公开的储备规则变化。若希望早期贡献者在项目增加储备后获得更高兑换价值，规则必须说明新储备如何影响已有份额，以及兑换率变化是否适用于已经发行的份额。
+```yaml
+version: 1
+base_branch: default
+issuance:
+  mode: manual_review
+  min_shares: 500000
+  max_shares: 5000000
+  approval_threshold: 1
+  approvers:
+    - gitea_user_id: 17
+```
 
-份额的“长期持有”表示贡献者可以不立即兑换，并保留以后按有效规则兑换的余额。份额能否转让、是否采用独立 ERC-20、是否授予治理权，属于后续版本。首版先把贡献来源、份额余额和 `tUSD8` 兑换闭环跑通。
+The submission walkthrough and deployment evidence requirements are in [SUBMISSION.md](SUBMISSION.md).
 
-## 去中心化边界
+## License and dependencies
 
-Gitea 负责保存协作事实，维护者或授权签发者负责确认贡献是否符合项目规则，Aevum 合约负责保存份额和储备并执行兑换。首版是链上结算和链下贡献确认结合的架构。项目的份额余额、储备变化、兑换结果和防重复发行可以在链上验证，PR 是否符合规则仍需要 Gitea 记录和授权确认。
-
-如果以后要让多人共同决定份额发行，可以把单一签发者升级为多签或多位维护者确认。若要开放自由转让和外部交易，还要增加转让规则、供应量、流动性和项目退出处理。公司股票或现实股东权利需要公司主体、发行文件和单独的法律安排，不能由测试网份额自动产生。
-
-## 一个贡献者怎样获得和使用份额
-
-1. 维护者为仓库公布哪些合并可以获得份额、每次发多少、份额如何兑换，并向 Aevum 合约存入 `tUSD8`。
-2. 开发者提交 PR，维护者审核并合并。Gitea Webhook 通知 ContribFund，服务再通过 Gitea API 核对仓库、PR、作者、合并状态和合并结果的 commit ID。贡献者证明自己控制收取份额的钱包。
-3. 维护者或其授权的签发者确认贡献并签名。凭证绑定仓库、PR、合并结果、贡献者钱包和获发份额。合约验证授权签名并记入该仓库下的份额余额，同一个 PR 只能记入一次。
-4. 贡献者可以保留全部份额，也可以发起部分兑换。合约按仓库已公布的规则扣减相应份额，从储备向贡献者钱包支付 `tUSD8`。其余份额继续保留，支付结果可通过交易哈希查验。
-
-## 份额代表什么
-
-- **归属到仓库。** 每个仓库的贡献份额独立记账，同一开发者可以在多个项目分别积累份额。项目长期参与和权益累积是份额设计的出发点。
-- **发行与兑换是两次操作。** 合并确认后增加份额余额，贡献者自行决定兑换时机。合并记录、已获份额与当前可用余额分别可查，部分兑换后仍可追溯原贡献。
-- **价值取决于公开规则和实际资金。** 项目收入或维护者注资可以补充储备。份额是否能兑换更多 `tUSD8` 取决于兑换机制。采用固定兑换率时，注资增加的是可支付资金，兑换率仍由规则决定。
-- **长期愿景是让贡献者像项目参股人一样持续参与。** 份额未来可以关联投票权、收入分配或其他项目权益。公司股权是另一个可能的阶段，需要相应的法律主体、发行文件与股东权利安排。
-
-## Git、Gitea 与 Aevum 的职责
-
-| 环节 | 负责方 | 可核对的内容 |
-| --- | --- | --- |
-| 协作和审核 | Gitea，使用现有 PR、Webhook 和 API | 谁提交 PR、是否合并、合并结果是什么 |
-| 贡献认定 | 维护者或授权签发者 | 哪条贡献符合规则、发给谁、发多少份额 |
-| 份额和资金 | Aevum 合约 | 份额发行与余额、重复发行防护、储备、兑换和支付交易 |
-
-Git 的 commit ID 标识合并结果。PR 是否获准合并、贡献归属于谁，由 Gitea 记录与维护者确认共同提供。合约验证签发授权并执行链上规则，链上的可验证范围是份额和资金怎样变动。
-
-## 黑客松首版
-
-用一个 Gitea 仓库、一位维护者、一个贡献者和一条固定规则演示完整流程。首版可用合约内的仓库份额余额表达持有和兑换。以同一贡献者的两个已合并 PR 演示累计份额，再兑换一部分，检查钱包收到 `tUSD8`、剩余份额仍可持有。重放第一次发行凭证，确认余额不会增加。
-
-首版验收至少包括以下结果：
-
-- 项目建立后，维护者能看到规则版本和 `tUSD8` 储备余额。
-- 两个真实合并的 PR 分别产生份额，两个事件的贡献标识不同。
-- 同一个发行凭证重复提交时，合约拒绝第二次发行，贡献者余额不增加。
-- 贡献者兑换部分份额后，收到对应数量的 `tUSD8`，剩余份额仍然可以读取。
-- 兑换数量超过余额或项目储备不足时，交易失败，份额和储备不发生部分扣减。
-- 页面展示 Aevum 交易哈希，能够在 Explorer 中核对份额发行或 `tUSD8` 支付。
-
-参赛交付包括可运行的演示、公开 GitHub 源码、部署与流程说明，以及 Aevum Testnet 的合约地址和兑换交易链接。给评审看的支付证据是部分兑换实际向贡献者钱包转入 `tUSD8` 的交易。[Aevum Builder Challenge](https://qday.io/builder-challenge) · [Aevum 开发指南](https://qday.io/build)
-
-## 与现有方案和教程的关系
-
-- **GitPay** 已支持为 GitHub Issue 设置 bounty，并在关联 PR 合并后释放奖励。ContribFund 的单位是仓库贡献份额，开发者持续累计并决定何时兑换，项目也可以按份额提供后续权益。[GitPay](https://github.com/worknenjoy/gitpay)
-- **DaoKin** 的付费阅读围绕读者付款和内容访问。ContribFund 首先服务仓库的维护者与协作者，参赛演示围绕项目份额发行和稳定币兑换。
-- **当前 Git 教程** 的提交、引用、历史遍历和合并章节提供核对贡献的基础。Gitea 与可验证协作章节的合并事件、签名凭证、钱包绑定和测试网结算，可以接到份额的发行与兑换上。
-
-## 待决定的规则
-
-- 份额按固定额度发放，还是随贡献类型、规模或多人协作分配变化。
-- 兑换率长期固定、由维护者按公开规则更新，还是按可分配储备和份额供应量计算。
-- 份额能否转让，以及转让时持有权益和原贡献者身份怎样分别记录。
-- 项目收入、治理权和后续分配如何与份额关联，哪些决策适合由多位维护者共同确认。
-- 项目创建时是否要求维护者一次性存入全部首期储备，还是允许先登记规则、达到储备条件后再开放兑换。
-- 份额发行凭证由单一维护者签发，还是由多个维护者或多签账户共同确认。
-- 规则升级时，旧规则已经发行的份额继续使用原规则，还是按照公开的迁移方案进入新规则。
+ContribFund is distributed under the MIT license. The pinned Git submodules include Forge Std v1.9.7 (Apache-2.0 OR MIT) and OpenZeppelin Contracts v5.0.2 (MIT). The Go and Node dependencies retain their upstream licenses. Their versions are recorded in `go.mod` and `package-lock.json`. [Project license](LICENSE)
