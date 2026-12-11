@@ -30,7 +30,7 @@ Both PRs merged into `main` under rules version 1 with hash `sha256:93820561e1f9
 | Contributor stablecoin | 0 tUSD8 | 1.2 tUSD8 |
 | Treasury reserve | 5 tUSD8 | 3.8 tUSD8 |
 
-The redemption receipt includes the tUSD8 `Transfer` event for the payment from the share contract to the contributor. A public demo URL and published source revision remain to be recorded.
+The redemption receipt includes the tUSD8 `Transfer` event for the payment from the share contract to the contributor. The public prototype uses sample data to replay the workflow. [Interactive prototype](https://jeanphilogong.github.io/contribfund/) · [Source revision](https://github.com/JeanphiloGong/contribfund/tree/94f7257c6fa3e76b79638856261830f10352f440)
 
 ## Local rehearsal
 
