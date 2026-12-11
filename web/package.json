@@ -1,0 +1,21 @@
+{
+  "name": "contribfund",
+  "version": "1.0.0",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start"
+  },
+  "private": true,
+  "dependencies": {
+    "next": "16.5.1",
+    "react": "19.2.7",
+    "react-dom": "19.2.7",
+    "viem": "2.58.10"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.11",
+    "@types/react": "19.2.14",
+    "typescript": "5.9.3"
+  }
+}
