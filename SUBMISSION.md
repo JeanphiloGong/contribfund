@@ -4,7 +4,7 @@ ContribFund links repository contributions to an on-chain payout. A maintainer c
 
 ## Demo
 
-The public prototype walks through the workflow with sample data. The linked Aevum receipts document a separate browser run against the testnet. [Interactive prototype](https://jeanphilogong.github.io/contribfund/)
+The public prototype walks through the workflow with sample data. The linked Aevum receipts document a separate browser run against the testnet. [Interactive prototype](https://jeanphilogong.github.io/contribfund/) · [Demo video](https://jeanphilogong.github.io/contribfund/contribfund-demo.mp4)
 
 1. Create a repository in ContribFund and watch its share contract deploy in the background.
 2. Deposit tUSD8 and merge two real contributions to the default branch.
