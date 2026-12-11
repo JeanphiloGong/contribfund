@@ -1,6 +1,36 @@
 # Demo verification
 
-Chromium ran the app through Gitea 1.24.6, PostgreSQL 16, and an isolated Anvil chain with chain ID 44005. Two Gitea accounts completed OAuth and signed their wallet bindings. The repository README opened while block production was paused. After a block was mined, the project showed the contract and deployment receipt.
+## Aevum Testnet
+
+On December 11, 2026, the maintainer and a contributor signed in through Gitea OAuth and bound their wallets in ContribFund. The app created the demo repository and its separate ContribShare contract. The maintainer funded the reserve and signed share awards for two merged PRs. The contributor then redeemed 1.2 shares from the project page. The Go API, Web app, and Gitea ran in a local demo instance connected to the public Aevum Testnet RPC.
+
+| Item | Value |
+| --- | --- |
+| Repository | `jean/contribfund-aevum-demo` |
+| App revision | `94f7257` |
+| Chain ID | 44005 |
+| Settlement asset | [tUSD8](https://explorer-test.qday.info/address/0x456569838f1d43009A91ebA4263147Afd7233483) |
+| ContribShare | [CFUND contract](https://explorer-test.qday.info/address/0xa9C0C4C7C0A6c7F34Ea7454f2961a48423c7439D) |
+| Maintainer | `0xB6e71C3216bb0EB7213f47D792422824A46395c6` |
+| Contributor and issuance recipient | `0x371C2abb7C7c95ab36eBCfFDC90F7B1aAD2A9618` |
+| Automatic deployment | [Deployment receipt](https://explorer-test.qday.info/tx/0x5359fe622b68bd25c8ba8a171326f3fed33bb969167ae5c89ec6b5136bf29375) |
+| ERC-20 approval and deposit | [Approval for 5 tUSD8](https://explorer-test.qday.info/tx/0x36025076450b8628f55819b064c593c0316c471ed9a71c4dc7b35c8784ec2cc6) · [Deposit of 5 tUSD8](https://explorer-test.qday.info/tx/0x1a1b79d603d9e5c2a6edcd3b257709aa4cc31e27dceb73c061d750110fa7bbc6) |
+| Partial redemption | [Redemption of 1.2 shares](https://explorer-test.qday.info/tx/0x52289d5128141e8f0d37ef9232b1713fbef6541bdd45b2b84c6cf78bcc83c759) |
+
+Both PRs merged into `main` under rules version 1 with hash `sha256:93820561e1f9a657487273381ac9459969165adc6c3608ab84782bc241b3ab36`.
+
+| Merged PR in the demo Gitea instance | Merge SHA | Contribution ID | Review reason | Shares | Aevum transaction |
+| --- | --- | --- | --- | --- | --- |
+| #1 Document the Aevum checkout flow | `de2b5968a03deeeca3f50f2f5a3da19b5ca6ba2e` | `0x59ee4936d8f503757fd0f01d6bfc46c7da159da8beed6733cfdb30c8622a4af5` | Documents wallet setup and the end-to-end redemption and receipt checks. | 3 | [Issuance receipt](https://explorer-test.qday.info/tx/0xed60116ff171a23810bcc9cb45de92f6eb916a20dc8914f9f814202bba0b798a) |
+| #2 Explain the token deployment status | `b2f2731d235c47210fcb39668a32b40899cc39d4` | `0x84a7b352750e681678c7dc1a73dc8aeb78031af732086814244146d012787418` | Clarifies which actions are available while token deployment is pending. | 1.5 | [Issuance receipt](https://explorer-test.qday.info/tx/0xa6c32036e5baffbf709bec920bfb77d0c05a87af2d39d7cb348ea4972a044323) |
+
+| Balance | Before redemption | After redemption |
+| --- | --- | --- |
+| Contributor shares | 4.5 CFUND | 3.3 CFUND |
+| Contributor stablecoin | 0 tUSD8 | 1.2 tUSD8 |
+| Treasury reserve | 5 tUSD8 | 3.8 tUSD8 |
+
+The redemption receipt includes the tUSD8 `Transfer` event for the payment from the share contract to the contributor. A public demo URL and published source revision remain to be recorded.
 
 ## Local rehearsal
 
@@ -15,13 +45,3 @@ Chromium ran the app through Gitea 1.24.6, PostgreSQL 16, and an isolated Anvil 
 | #2 | `123641e858a7dfdd5866cf91f1a7863bb5d68927` | 1.5 | `0x28a0c2b97636a756351b5f3e1b778d18118e9fafce18778da09581f0a83804ac` |
 
 Partial redemption of 1.2 shares succeeded in `0x85e022e4dead9e84d1a8f55a90631e35090f513970592a05bcbcbd8add718180`. The contributor retained 3.3 shares and received 1.2 mock tUSD8. The treasury balance decreased from 10 to 8.8 mock tUSD8.
-
-## Aevum Testnet publication
-
-The public RPC reported chain ID 44005 and six decimals for the tUSD8 contract listed in the README. A public deployment and transaction receipts are pending.
-
-- [ ] Record the deployed demo URL and the public source revision.
-- [ ] Record the Aevum Testnet contract address and the successful automatic deployment and tUSD8 funding receipts.
-- [ ] Record both merged PR links, merge SHAs, rules versions and hashes, review reasons, amounts, recipient, and issuance receipts.
-- [ ] Record the contributor's redemption receipt, balances before and after, and final treasury balance.
-- [ ] Carry the public demo and Aevum Explorer links into the [submission](../SUBMISSION.md).
