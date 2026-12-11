@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ContribFund · 交互演示</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #151917;
+      --surface: #1c2520;
+      --ink: #f4efe6;
+      --muted: #b1c2b7;
+      --accent: #a6efc3;
+      --line: #45594d;
+      --duration: 4.6s;
+      background: var(--bg);
+      color: var(--ink);
+      font: 16px/1.55 system-ui, sans-serif;
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    body { margin: 0; }
+    ::selection { background: var(--accent); color: var(--bg); }
+    main { width: min(68rem, calc(100% - 2rem)); margin: auto; padding: clamp(1.5rem, 5vw, 4rem) 0; }
+    .masthead { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; padding-bottom: .65rem; border-bottom: 1px solid var(--line); }
+    .masthead span { color: var(--muted); font-size: .825rem; text-align: right; }
+    h1, h2, h3, p, dl, dd, ol { margin: 0; }
+    h1 { margin: 1.5rem 0 .55rem; max-width: 20ch; font-size: clamp(1.8rem, 5vw, 3.5rem); line-height: 1.18; letter-spacing: -.03em; text-wrap: balance; }
+    .intro { max-width: 64ch; color: var(--muted); margin-bottom: 1.8rem; }
+    .workbench { display: grid; grid-template-columns: minmax(10.5rem, .72fr) minmax(0, 2.4fr); border: 1px solid var(--line); border-radius: .875rem; overflow: hidden; background: var(--surface); }
+    .timeline { list-style: none; padding: .75rem; border-right: 1px solid var(--line); background: var(--bg); }
+    .timeline button { display: flex; align-items: center; gap: .65rem; width: 100%; text-align: left; padding: .55rem .65rem; background: transparent; border-color: transparent; color: var(--muted); }
+    .timeline button[aria-current="step"] { color: var(--accent); background: #263b30; border-color: #4e785f; font-weight: 650; }
+    .index { font-size: .78rem; font-variant-numeric: tabular-nums; }
+    .scene { display: grid; grid-template-rows: auto minmax(7.6rem, auto) auto; min-width: 0; }
+    .scene-body { padding: clamp(1rem, 3vw, 2rem); min-height: 11rem; }
+    .actor { display: inline-block; color: var(--accent); font-size: .875rem; }
+    h2 { margin: .5rem 0; font-size: clamp(1.35rem, 3vw, 2rem); line-height: 1.3; text-wrap: balance; }
+    .scene-body p { color: var(--muted); max-width: 65ch; }
+    .evidence { padding: 1rem clamp(1rem, 3vw, 2rem); background: var(--bg); border-block: 1px solid var(--line); }
+    .evidence h3 { color: var(--muted); margin-bottom: .55rem; font-size: .825rem; font-weight: 500; }
+    .evidence p { font: 1rem/1.5 ui-monospace, monospace; color: var(--ink); overflow-wrap: anywhere; }
+    .meters { padding: 1rem clamp(1rem, 3vw, 2rem); display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .9rem; }
+    .meters dt { color: var(--muted); font-size: .8rem; }
+    .meters dd { position: relative; margin-top: .3rem; padding-bottom: .65rem; font-size: clamp(1.1rem, 3vw, 1.65rem); font-variant-numeric: tabular-nums; font-weight: 650; }
+    .meters small { font-size: .7rem; color: var(--muted); font-weight: 500; }
+    .track { position: absolute; inset: auto 0 0; height: 3px; background: var(--line); }
+    .fill { display: block; height: 100%; background: var(--accent); transform: scaleX(0); transform-origin: left; transition: transform .55s cubic-bezier(.16, 1, .3, 1); }
+    .controls { display: flex; align-items: center; flex-wrap: wrap; gap: .55rem; margin-top: 1rem; }
+    button { border: 1px solid var(--line); border-radius: .4rem; background: var(--surface); color: var(--ink); font: inherit; padding: .48rem .8rem; cursor: pointer; }
+    button:not(:disabled):hover { border-color: var(--accent); }
+    button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    button:disabled { opacity: .5; cursor: default; }
+    .action { margin-inline-start: auto; background: var(--accent); border-color: var(--accent); color: #14251a; font-weight: 680; }
+    .action:hover { background: #cef6de; }
+    .playline { height: 3px; margin-top: .8rem; background: var(--line); }
+    .playline span { display: block; height: 100%; background: var(--accent); transform: scaleX(0); transform-origin: left; }
+    .playline .moving { animation: elapsed var(--duration) linear forwards; }
+    @keyframes elapsed { to { transform: scaleX(1); } }
+    @media (max-width: 42rem) {
+      .workbench { grid-template-columns: minmax(0, 1fr); }
+      .timeline { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-right: 0; border-bottom: 1px solid var(--line); }
+      .timeline button { padding-inline: .4rem; font-size: .875rem; }
+      .scene { grid-template-rows: auto auto auto; }
+      .scene-body { min-height: 0; }
+      .action { flex-basis: 100%; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .fill { transition: none; }
+      .playline .moving { animation: none; transform: scaleX(1); }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="masthead"><strong>ContribFund</strong><span>交互演示 · 示例数据</span></div>
+    <h1>从合并 PR 到兑换 tUSD8</h1>
+    <p class="intro">跟随维护者 Jean 和贡献者 Alice，完成一次仓库份额的发放和兑换。</p>
+
+    <div class="workbench">
+      <ol class="timeline" aria-label="演示步骤" id="timeline"></ol>
+      <section class="scene" aria-labelledby="step-title">
+        <div class="scene-body" aria-live="polite" aria-atomic="true">
+          <span class="actor" id="actor"></span>
+          <h2 id="step-title">维护者与贡献者绑定钱包</h2>
+          <p id="detail"></p>
+        </div>
+        <div class="evidence">
+          <h3 id="event-label">当前记录</h3>
+          <p id="event-detail"></p>
+        </div>
+        <dl class="meters">
+          <div>
+            <dt>项目储备</dt>
+            <dd><span id="reserve">0</span> <small>tUSD8</small><span class="track" aria-hidden="true"><span class="fill"></span></span></dd>
+          </div>
+          <div>
+            <dt>Alice 的份额</dt>
+            <dd><span id="shares">0</span> <small>CFUND</small><span class="track" aria-hidden="true"><span class="fill"></span></span></dd>
+          </div>
+          <div>
+            <dt>Alice 的 tUSD8</dt>
+            <dd><span id="wallet">0</span> <small>tUSD8</small><span class="track" aria-hidden="true"><span class="fill"></span></span></dd>
+          </div>
+        </dl>
+      </section>
+    </div>
+
+    <div class="controls" aria-label="播放控制">
+      <button type="button" id="previous">上一步</button>
+      <button type="button" id="play">自动播放</button>
+      <button type="button" id="restart">从头开始</button>
+      <button type="button" class="action" id="next">创建仓库</button>
+    </div>
+    <div class="playline" aria-hidden="true"><span></span></div>
+  </main>
+
+  <script>
+    const steps = [
+      {
+        label: "绑定钱包", actor: "Jean · Alice", title: "维护者与贡献者绑定钱包",
+        detail: "两人通过代码托管账号登录，再分别签署一次绑定消息。后续的发行和兑换都使用已绑定的钱包。",
+        eventLabel: "身份记录", event: "Jean 与 Alice · 已验证钱包", next: "创建仓库",
+        balances: [0, 0, 0],
+      },
+      {
+        label: "创建仓库", actor: "Jean · 维护者", title: "仓库已经可读，合约正在部署",
+        detail: "Jean 创建 jean/contribfund。仓库可用后，Jean 能先查看代码和 PR，后台继续部署该仓库的 ContribShare。",
+        eventLabel: "仓库状态", event: "jean/contribfund · 代币部署中", next: "确认部署",
+        balances: [0, 0, 0],
+      },
+      {
+        label: "确认部署", actor: "后台部署账户", title: "链上确认仓库的专属份额合约",
+        detail: "后台账户承担部署 gas，Jean 的绑定钱包成为合约管理员。仓库页展示部署回执，初始供应量为零。",
+        eventLabel: "部署结果", event: "jean/contribfund · CFUND · 总量 0", next: "注资 10 tUSD8",
+        balances: [0, 0, 0],
+      },
+      {
+        label: "注资", actor: "Jean · 维护者", title: "存入 10 tUSD8 作为兑换储备",
+        detail: "Jean 在钱包中授权额度，再将 10 tUSD8 存入这个仓库的合约。首版每份 CFUND 可以兑换 1 tUSD8。",
+        eventLabel: "注资事件", event: "TreasuryDeposited · 10 tUSD8", next: "审核第一条 PR",
+        balances: [10, 0, 0],
+      },
+      {
+        label: "审核第一条 PR", actor: "Jean · 维护者", title: "PR #1 合并后获发 3 份",
+        detail: "Alice 的测试覆盖改动合并进默认分支。Jean 按仓库规则评估，填写理由并签署 3 份的发行交易。",
+        eventLabel: "发行回执", event: "PR #1 · Alice +3 CFUND", next: "审核第二条 PR",
+        balances: [10, 3, 0],
+      },
+      {
+        label: "审核第二条 PR", actor: "Jean · 维护者", title: "PR #2 获发 1.5 份",
+        detail: "第二条 PR 修正文档示例。Jean 独立评估并签发 1.5 份，Alice 的持仓累计到 4.5 份。",
+        eventLabel: "发行回执", event: "PR #2 · Alice +1.5 CFUND", next: "兑换 1.2 份",
+        balances: [10, 4.5, 0],
+      },
+      {
+        label: "部分兑换", actor: "Alice · 贡献者", title: "兑换 1.2 tUSD8，继续持有 3.3 份",
+        detail: "Alice 签署兑换。同一笔交易销毁 1.2 份并支付 1.2 tUSD8，项目储备从 10 变为 8.8 tUSD8。",
+        eventLabel: "兑换回执", event: "ProjectShareRedeemed · −1.2 CFUND · +1.2 tUSD8", next: "从头重播",
+        balances: [8.8, 3.3, 1.2],
+      },
+    ];
+
+    const duration = 4_600;
+    const last = steps.length - 1;
+    const previous = document.querySelector("#previous");
+    const play = document.querySelector("#play");
+    const next = document.querySelector("#next");
+    const timeline = document.querySelector("#timeline");
+    const progress = document.querySelector(".playline span");
+    const fills = document.querySelectorAll(".fill");
+    const balanceLabels = ["reserve", "shares", "wallet"].map(id => document.getElementById(id));
+    let position = 0;
+    let timer;
+
+    const controls = steps.map((step, index) => {
+      const item = document.createElement("li");
+      const button = document.createElement("button");
+      const number = document.createElement("span");
+      number.className = "index";
+      number.textContent = String(index + 1).padStart(2, "0");
+      number.setAttribute("aria-hidden", "true");
+      button.type = "button";
+      button.append(number, step.label);
+      button.addEventListener("click", () => goTo(index));
+      item.append(button);
+      timeline.append(item);
+      return button;
+    });
+
+    function render() {
+      const step = steps[position];
+      document.querySelector("#actor").textContent = step.actor;
+      document.querySelector("#step-title").textContent = step.title;
+      document.querySelector("#detail").textContent = step.detail;
+      document.querySelector("#event-label").textContent = step.eventLabel;
+      document.querySelector("#event-detail").textContent = step.event;
+      step.balances.forEach((value, index) => {
+        balanceLabels[index].textContent = value;
+        fills[index].style.transform = "scaleX(" + value / 10 + ")";
+      });
+      controls.forEach((button, index) => {
+        if (index === position) button.setAttribute("aria-current", "step");
+        else button.removeAttribute("aria-current");
+      });
+      previous.disabled = position === 0;
+      next.textContent = step.next;
+    }
+
+    function pause() {
+      window.clearTimeout(timer);
+      timer = undefined;
+      play.textContent = "自动播放";
+      progress.classList.remove("moving");
+    }
+
+    function goTo(index) {
+      pause();
+      position = index;
+      render();
+    }
+
+    function schedule() {
+      progress.classList.remove("moving");
+      // Restart the progress animation for the next step.
+      void progress.offsetWidth;
+      progress.classList.add("moving");
+      timer = window.setTimeout(() => {
+        position += 1;
+        render();
+        if (position === last) pause();
+        else schedule();
+      }, duration);
+    }
+
+    previous.addEventListener("click", () => goTo(position - 1));
+    document.querySelector("#restart").addEventListener("click", () => goTo(0));
+    next.addEventListener("click", () => goTo(position === last ? 0 : position + 1));
+    play.addEventListener("click", () => {
+      if (timer !== undefined) {
+        pause();
+        return;
+      }
+      if (position === last) goTo(0);
+      play.textContent = "暂停播放";
+      schedule();
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) pause();
+    });
+
+    render();
+  </script>
+</body>
+</html>
