@@ -5,11 +5,18 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	identityhttp "github.com/JeanphiloGong/contribfund/internal/http/identity"
+	projecthttp "github.com/JeanphiloGong/contribfund/internal/http/project"
 	wallethttp "github.com/JeanphiloGong/contribfund/internal/http/wallet"
 	"github.com/JeanphiloGong/contribfund/internal/identity"
+	"github.com/JeanphiloGong/contribfund/internal/integration/aevum"
+	giteaapi "github.com/JeanphiloGong/contribfund/internal/integration/gitea"
+	"github.com/JeanphiloGong/contribfund/internal/project/creation"
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/oauth2"
 )
@@ -75,12 +82,69 @@ func run() error {
 	if addr == "" {
 		addr = "127.0.0.1:8080"
 	}
+	origin := os.Getenv("WEB_ORIGIN")
+	webhookSecret := os.Getenv("GITEA_WEBHOOK_SECRET")
+	gitClient := giteaapi.Client{
+		BaseURL: os.Getenv("GITEA_API_ORIGIN"), Token: os.Getenv("GITEA_ADMIN_TOKEN"),
+		HTTP: &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+	}
+	if origin == "" || webhookSecret == "" || gitClient.BaseURL == "" || gitClient.Token == "" {
+		return errors.New("WEB_ORIGIN, GITEA_WEBHOOK_SECRET, GITEA_API_ORIGIN and GITEA_ADMIN_TOKEN are required")
+	}
+	settlement := os.Getenv("TUSD8_ADDRESS")
+	if !common.IsHexAddress(settlement) {
+		return errors.New("invalid TUSD8_ADDRESS")
+	}
+	chainCtx, stopChain := context.WithTimeout(context.Background(), 10*time.Second)
+	defer stopChain()
+	chain, err := aevum.New(chainCtx, os.Getenv("AEVUM_RPC_URL"), os.Getenv("CONTRIBSHARE_ARTIFACT"),
+		os.Getenv("AEVUM_DEPLOYER_KEY"), common.HexToAddress(settlement))
+	if err != nil {
+		return err
+	}
+	defer chain.RPC.Close()
+
+	// Reuse the chi router already configured by identity V3.
 	routes := handler.Routes()
 	required := identityhttp.RequireAuthenticatedSession(store, time.Now)
-	wallet := wallethttp.Handler{Pool: pool, Origin: os.Getenv("WEB_ORIGIN")}
+	// Load a session only when the browser supplies a cookie. Public reads also work anonymously.
+	optional := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if _, err := r.Cookie("contribfund_session"); err == nil {
+				required(next).ServeHTTP(w, r)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+	wallet := wallethttp.Handler{Pool: pool, Origin: origin}
+	projects := projecthttp.Handler{Pool: pool, Git: gitClient, Chain: chain, Origin: origin, WebhookSecret: webhookSecret}
 	routes.With(required).Post("/api/v1/wallet-bindings/nonce", wallet.Nonce)
 	routes.With(required).Post("/api/v1/wallet-bindings/verify", wallet.Verify)
-	return http.ListenAndServe(addr, routes)
+	routes.With(required).Post("/api/v1/projects", projects.Create)
+	routes.With(required).Get("/api/v1/projects/{project_id}/provisioning", projects.Provisioning)
+	routes.With(optional).Get("/api/v1/projects/{project_id}", projects.Detail)
+	routes.With(optional).Get("/api/v1/projects/{owner}/{slug}", projects.Detail)
+	workerCtx, stopWorker := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		(creation.Worker{Pool: pool, Git: gitClient, Chain: chain}).Run(workerCtx)
+	}()
+	server := &http.Server{Addr: addr, Handler: routes, ReadHeaderTimeout: 5 * time.Second}
+	go func() {
+		<-workerCtx.Done()
+		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = server.Shutdown(shutdown)
+	}()
+	err = server.ListenAndServe()
+	stopWorker()
+	<-done
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
 }
 
 func durationFromEnv(name string, fallback time.Duration) (time.Duration, error) {
