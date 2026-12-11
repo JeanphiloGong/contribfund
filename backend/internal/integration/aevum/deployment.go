@@ -1,0 +1,133 @@
+package aevum
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/big"
+	"os"
+	"strings"
+
+	"github.com/ethereum/go-ethereum"
+	"github.com/ethereum/go-ethereum/accounts/abi"
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/ethclient"
+)
+
+type Client struct {
+	RPC        *ethclient.Client
+	ABI        abi.ABI
+	Bytecode   []byte
+	Settlement common.Address
+	DeployKey  *ecdsa.PrivateKey
+}
+
+func New(ctx context.Context, rpcURL, artifactPath, deploymentKey string, settlement common.Address) (*Client, error) {
+	if settlement == (common.Address{}) {
+		return nil, errors.New("settlement token is required")
+	}
+	raw, err := os.ReadFile(artifactPath)
+	if err != nil {
+		return nil, err
+	}
+	var artifact struct {
+		ABI      json.RawMessage `json:"abi"`
+		Bytecode struct {
+			Object hexutil.Bytes `json:"object"`
+		} `json:"bytecode"`
+	}
+	if err = json.Unmarshal(raw, &artifact); err != nil {
+		return nil, err
+	}
+	contractABI, err := abi.JSON(strings.NewReader(string(artifact.ABI)))
+	if err != nil {
+		return nil, err
+	}
+	if len(artifact.Bytecode.Object) == 0 {
+		return nil, errors.New("ContribShare bytecode is empty")
+	}
+	key, err := crypto.HexToECDSA(strings.TrimPrefix(deploymentKey, "0x"))
+	if err != nil {
+		return nil, errors.New("invalid deployment key")
+	}
+	rpc, err := ethclient.DialContext(ctx, rpcURL)
+	if err != nil {
+		return nil, err
+	}
+	chain, err := rpc.ChainID(ctx)
+	if err != nil || chain.Cmp(big.NewInt(44005)) != 0 {
+		rpc.Close()
+		return nil, errors.New("deployment RPC must use chain 44005")
+	}
+	return &Client{rpc, contractABI, artifact.Bytecode.Object, settlement, key}, nil
+}
+
+func (c *Client) SignDeployment(ctx context.Context, name, symbol string, owner common.Address) (*types.Transaction, error) {
+	args, err := c.ABI.Pack("", name, symbol, c.Settlement, owner)
+	if err != nil {
+		return nil, err
+	}
+	data := append(append([]byte(nil), c.Bytecode...), args...)
+	from := crypto.PubkeyToAddress(c.DeployKey.PublicKey)
+	nonce, err := c.RPC.PendingNonceAt(ctx, from)
+	if err != nil {
+		return nil, err
+	}
+	price, err := c.RPC.SuggestGasPrice(ctx)
+	if err != nil {
+		return nil, err
+	}
+	gas, err := c.RPC.EstimateGas(ctx, ethereum.CallMsg{From: from, GasPrice: price, Data: data})
+	if err != nil {
+		return nil, err
+	}
+	tx := types.NewTx(&types.LegacyTx{Nonce: nonce, GasPrice: price, Gas: gas, Data: data})
+	return types.SignTx(tx, types.LatestSignerForChainID(big.NewInt(44005)), c.DeployKey)
+}
+
+func (c *Client) Read(ctx context.Context, contract common.Address, block *big.Int, method string) (any, error) {
+	data, err := c.ABI.Pack(method)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := c.RPC.CallContract(ctx, ethereum.CallMsg{To: &contract, Data: data}, block)
+	if err != nil {
+		return nil, err
+	}
+	result, err := c.ABI.Unpack(method, raw)
+	if err != nil {
+		return nil, err
+	}
+	if len(result) != 1 {
+		return nil, fmt.Errorf("unexpected output from %s", method)
+	}
+	return result[0], nil
+}
+
+func (c *Client) CheckDeployment(ctx context.Context, tx *types.Transaction, receipt *types.Receipt, name, symbol string, owner common.Address) error {
+	from := crypto.PubkeyToAddress(c.DeployKey.PublicKey)
+	if receipt.ContractAddress != crypto.CreateAddress(from, tx.Nonce()) || receipt.TxHash != tx.Hash() {
+		return errors.New("deployment address or hash mismatch")
+	}
+	for _, expected := range []struct {
+		method string
+		value  string
+	}{
+		{"name", name}, {"symbol", symbol}, {"owner", owner.Hex()},
+		{"settlementToken", c.Settlement.Hex()}, {"totalSupply", "0"},
+	} {
+		value, err := c.Read(ctx, receipt.ContractAddress, receipt.BlockNumber, expected.method)
+		if err != nil {
+			return err
+		}
+		if fmt.Sprint(value) != expected.value {
+			return fmt.Errorf("%s mismatch", expected.method)
+		}
+	}
+	return nil
+}
