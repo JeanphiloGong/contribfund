@@ -128,6 +128,10 @@ func run() error {
 	routes.With(optional).Get("/api/v1/projects/{project_id}/repository", projects.Repository)
 	routes.With(required).Post("/api/v1/projects/{project_id}/pulls", projects.OpenPull)
 	routes.With(required).Post("/api/v1/projects/{project_id}/pulls/{pr}/merge", projects.MergePull)
+	routes.Post("/api/v1/integrations/gitea/webhooks", projects.Webhook)
+	routes.With(required).Get("/api/v1/projects/{project_id}/contributions", projects.Contributions)
+	routes.With(required).Post("/api/v1/projects/{project_id}/contributions/{contribution_id}/approval", projects.Approve)
+	routes.With(required).Post("/api/v1/projects/{project_id}/contributions/{contribution_id}/issuance", projects.Issuance)
 	workerCtx, stopWorker := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	done := make(chan struct{})
 	go func() {
