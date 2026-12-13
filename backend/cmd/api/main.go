@@ -8,6 +8,7 @@ import (
 	"time"
 
 	identityhttp "github.com/JeanphiloGong/contribfund/internal/http/identity"
+	wallethttp "github.com/JeanphiloGong/contribfund/internal/http/wallet"
 	"github.com/JeanphiloGong/contribfund/internal/identity"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/oauth2"
@@ -74,7 +75,16 @@ func run() error {
 	if addr == "" {
 		addr = "127.0.0.1:8080"
 	}
-	return http.ListenAndServe(addr, handler.Routes())
+	wallet := wallethttp.Handler{Pool: pool, Origin: os.Getenv("WEB_ORIGIN")}
+	return http.ListenAndServe(addr, apiRoutes(handler, wallet))
+}
+
+func apiRoutes(handler *identityhttp.Handler, wallet wallethttp.Handler) http.Handler {
+	routes := handler.Routes()
+	required := identityhttp.RequireAuthenticatedSession(handler.Store, handler.Now)
+	routes.With(required).Post("/api/v1/wallet-bindings/nonce", wallet.IssueBindingChallenge)
+	routes.With(required).Post("/api/v1/wallet-bindings/verify", wallet.VerifyAndBindWallet)
+	return routes
 }
 
 func durationFromEnv(name string, fallback time.Duration) (time.Duration, error) {

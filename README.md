@@ -6,7 +6,7 @@ A maintainer creates a project through ContribFund, defines the contribution and
 
 ## Project status
 
-ContribFund is in early development. The current implementation checkpoint covers the identity domain model and validation rules. PostgreSQL persistence, Gitea OAuth callbacks, project creation APIs, Aevum contracts, and the Next.js application are planned implementation stages.
+ContribFund is in early development. The backend supports Gitea OAuth, PostgreSQL sessions and wallet binding. Project creation, contract deployment and the Next.js application are not yet integrated.
 
 The initial demonstration targets Aevum Testnet and the `tUSD8` test token. Testnet shares and balances are demonstration assets. This repository does not issue or promise production securities, company equity, or real-world financial returns.
 
@@ -36,14 +36,11 @@ The Go module is rooted at `backend/`. The Next.js application will be rooted at
 
 ## Current implementation
 
-The first backend checkpoint lives under `backend/internal/identity` and defines the core identity models.
+After Gitea login, `GET /api/v1/me` returns the current user and a nullable `walletBinding`. Both wallet endpoints require the session cookie and a browser `Origin` matching `WEB_ORIGIN` exactly. Without that setting, wallet requests are denied.
 
-- `OAuthState` stores a state digest, return path, expiry time, and consumption time.
-- `NewOAuthState` validates the state input and creates the digest-backed domain value.
-- `OAuthState.Consume` validates the callback state and produces a consumed value.
-- `User` preserves the ContribFund identity and stable Gitea user ID while allowing the Gitea login to change.
-
-The identity checkpoint is intentionally independent of HTTP, PostgreSQL, and Gitea. The next identity stage will add PostgreSQL migrations, transactions, OAuth callbacks, and sessions.
+1. Send `chainId` (44005) and `walletAddress` to `POST /api/v1/wallet-bindings/nonce`. The server returns a ten-minute challenge, not a binding.
+2. Sign the exact `message` with the wallet's `personal_sign`, then send the original `chainId`, `walletAddress`, `nonce` and `signature` to `POST /api/v1/wallet-bindings/verify`.
+3. A successful verification binds the address and consumes the challenge in one transaction. If the response is lost, read `/api/v1/me` before retrying. This checkpoint supports externally owned accounts only and does not send a blockchain transaction.
 
 ## Local development
 
@@ -55,7 +52,9 @@ go test -race -count=1 ./...
 go vet ./...
 ```
 
-The repository currently has no frontend application or external-service configuration to run locally.
+Database tests skip without their dedicated connection strings. Use three separate disposable PostgreSQL databases, never the service database. Apply `migrations/000002_identity.sql` followed by `migrations/000003_wallet_bindings.sql` to each, then `migrations/000004_wallet_challenges.sql` to the wallet database. Set `V2_TEST_DATABASE_URL` for OAuth, `V3_TEST_DATABASE_URL` for the current user and `WALLET_TEST_DATABASE_URL` for wallet binding. Use a fresh OAuth database for each run.
+
+For the local API, apply all three migrations in order to a separate database and set `DATABASE_URL`, the Gitea OAuth settings in `cmd/api/main.go` and `WEB_ORIGIN` (scheme, host and optional port, no trailing slash). Run `go run ./cmd/api` behind a same-origin HTTPS endpoint for the secure session cookie.
 
 ## Planned architecture
 
