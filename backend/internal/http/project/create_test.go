@@ -1,0 +1,136 @@
+package projecthttp
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	identityhttp "github.com/JeanphiloGong/contribfund/internal/http/identity"
+	"github.com/JeanphiloGong/contribfund/internal/identity"
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+func TestCreateReplay(t *testing.T) {
+	dsn := os.Getenv("CREATE_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("requires a fresh cf_create_test database")
+	}
+	ctx := t.Context()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	var fresh bool
+	err = pool.QueryRow(ctx, `SELECT current_database()='cf_create_test'
+        AND inet_server_addr() IS NULL AND NOT EXISTS (SELECT FROM users)`).Scan(&fresh)
+	if err != nil || !fresh {
+		t.Fatalf("expected a fresh local test database: %v", err)
+	}
+
+	id := uuid.NewString()
+	session, err := identity.NewSession(id, time.Now(), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO users (user_id,gitea_user_id,gitea_login,created_at,updated_at)
+          VALUES ($1,17,'jean',now(),now())`, id)
+	exec(`INSERT INTO sessions (session_id_hash,user_id,expires_at,last_seen_at,created_at)
+          VALUES ($1,$2,$3,now(),now())`, session.Hash, id, session.ExpiresAt)
+	exec(`INSERT INTO wallet_bindings (binding_id,user_id,chain_id,wallet_address,nonce_hash,verified_at,created_at)
+          VALUES ($1,$2,44005,'0x'||repeat('1',40),repeat('a',64),now(),now())`, uuid.New(), id)
+
+	h := Handler{Pool: pool, Origin: "http://localhost:3000"}
+	router := chi.NewRouter()
+	router.With(identityhttp.RequireAuthenticatedSession(identity.NewStore(pool), time.Now)).
+		Post("/api/v1/projects", h.Create)
+	post := func(body, key string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/projects", strings.NewReader(body))
+		req.AddCookie(&http.Cookie{Name: "contribfund_session", Value: session.Token})
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", h.Origin)
+		req.Header.Set("Idempotency-Key", key)
+		res := httptest.NewRecorder()
+		router.ServeHTTP(res, req)
+		return res
+	}
+	const body = `{"name":"CF-Lab","tokenSymbol":"CFLAB","chainId":44005}`
+	for _, invalid := range []string{"", "CF Lab", "-lab", "lab-", "cf--lab", strings.Repeat("a", 65)} {
+		res := post(strings.Replace(body, "CF-Lab", invalid, 1), "attempt-1")
+		if res.Code != 422 || !strings.Contains(res.Body.String(), "INVALID_PROJECT_INPUT") {
+			t.Fatalf("name=%q: %d %s", invalid, res.Code, res.Body)
+		}
+	}
+	if res := post(strings.Replace(body, "CFLAB", "cfı", 1), "attempt-1"); res.Code != 422 {
+		t.Fatalf("non-ASCII token symbol: %d %s", res.Code, res.Body)
+	}
+	start := make(chan struct{})
+	replies := make(chan *httptest.ResponseRecorder, 2)
+	for range 2 {
+		go func() { <-start; replies <- post(body, "attempt-1") }()
+	}
+	close(start)
+	a, b := <-replies, <-replies
+	decode := func(res *httptest.ResponseRecorder) string {
+		t.Helper()
+		var got struct{ ProjectID string }
+		if res.Code != 202 || json.Unmarshal(res.Body.Bytes(), &got) != nil || got.ProjectID == "" {
+			t.Fatalf("unexpected create response: %d %s", res.Code, res.Body)
+		}
+		return got.ProjectID
+	}
+	projectID := decode(a)
+	if projectID != decode(b) {
+		t.Fatal("same key returned different projects")
+	}
+	conflict := post(strings.Replace(body, "CF-Lab", "cf-other", 1), "attempt-1")
+	if conflict.Code != 409 || !strings.Contains(conflict.Body.String(), "IDEMPOTENCY_KEY_REUSED") {
+		t.Fatalf("expected conflict: %d %s", conflict.Code, conflict.Body)
+	}
+	duplicate := post(`{"name":"cf-lab","tokenSymbol":"OTHER","chainId":44005}`, "attempt-2")
+	if duplicate.Code != 409 || !strings.Contains(duplicate.Body.String(), "PROJECT_NAME_TAKEN") {
+		t.Fatalf("expected name conflict: %d %s", duplicate.Code, duplicate.Body)
+	}
+	taken := post(strings.Replace(body, "CF-Lab", "another", 1), "attempt-3")
+	if taken.Code != 409 || !strings.Contains(taken.Body.String(), "TOKEN_SYMBOL_TAKEN") {
+		t.Fatalf("expected symbol conflict: %d %s", taken.Code, taken.Body)
+	}
+	var projects, contracts int
+	err = pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM projects),
+        (SELECT count(*) FROM project_contracts)`).Scan(&projects, &contracts)
+	if err != nil || projects != 1 || contracts != 1 {
+		t.Fatalf("projects=%d contracts=%d err=%v", projects, contracts, err)
+	}
+	router.With(identityhttp.RequireAuthenticatedSession(identity.NewStore(pool), time.Now)).
+		Get("/api/v1/projects/{project_id}", h.Detail)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+projectID, nil)
+	req.AddCookie(&http.Cookie{Name: "contribfund_session", Value: session.Token})
+	res := httptest.NewRecorder()
+	router.ServeHTTP(res, req)
+	var detail struct {
+		Path     string
+		Gitea    any
+		Contract struct {
+			Status, Symbol  string
+			ContractAddress *string
+		}
+	}
+	if res.Code != 200 || json.Unmarshal(res.Body.Bytes(), &detail) != nil ||
+		detail.Path != "jean/CF-Lab" || detail.Gitea != nil || detail.Contract.Status != "pending" ||
+		detail.Contract.Symbol != "CFLAB" || detail.Contract.ContractAddress != nil {
+		t.Fatalf("unexpected detail: %d %s", res.Code, res.Body)
+	}
+	t.Log("projects=1 contracts=1 status=pending")
+}
