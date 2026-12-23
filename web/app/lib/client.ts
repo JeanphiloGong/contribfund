@@ -1,0 +1,70 @@
+import {
+  createPublicClient, createWalletClient, custom, defineChain, getAddress, http,
+  type Address, type EIP1193Provider,
+} from "viem";
+
+declare global {
+  interface Window { ethereum?: EIP1193Provider }
+}
+
+export type Me = {
+  user: { userId: string; giteaUserId: string; giteaLogin: string };
+  walletBinding: { chainId: number; walletAddress: Address; verifiedAt: string } | null;
+};
+
+export async function api<T>(path: string, payload?: unknown, headers?: Record<string, string>): Promise<T> {
+  const response = await fetch("/api/v1" + path, payload === undefined
+    ? { cache: "no-store" }
+    : { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(payload) });
+  if (response.status === 401) throw new Error("AUTHENTICATION_REQUIRED");
+  if (response.status === 204) return undefined as T;
+  if (!response.ok) {
+    const data = response.headers.get("content-type")?.includes("application/json")
+      ? await response.json() : null;
+    throw new Error(data?.error?.code ?? "HTTP " + response.status);
+  }
+  return response.json();
+}
+
+const rpc = process.env.NEXT_PUBLIC_AEVUM_RPC_URL;
+const chain = defineChain({
+  id: 44005,
+  name: "Aevum Testnet",
+  nativeCurrency: { name: "tQDAY", symbol: "tQDAY", decimals: 18 },
+  rpcUrls: { default: { http: rpc ? [rpc] : [] } },
+});
+
+export const reader = createPublicClient({ chain, transport: http(rpc), pollingInterval: 2000 });
+
+export async function wallet(expected?: Address) {
+  if (!rpc) throw new Error("请先配置 NEXT_PUBLIC_AEVUM_RPC_URL。");
+  const provider = window.ethereum;
+  if (!provider) throw new Error("请在安装了 EVM 钱包的浏览器中打开此页。");
+  const [address] = await provider.request({ method: "eth_requestAccounts" });
+  if (!address || (expected && getAddress(address) !== getAddress(expected))) {
+    throw new Error("请检查钱包中选择的账户。");
+  }
+  if (Number(await provider.request({ method: "eth_chainId" })) !== chain.id) {
+    throw new Error("请将钱包切换到 Aevum 测试网（44005）。");
+  }
+  return createWalletClient({ account: getAddress(address), chain, transport: custom(provider) });
+}
+
+const errors: Record<string, string> = {
+  AUTHENTICATION_REQUIRED: "登录已过期，请重新登录。",
+  ORIGIN_DENIED: "站点来源未获授权，请检查 WEB_ORIGIN。",
+  SIGNATURE_INVALID: "签名与绑定请求不符，请重新签名。",
+  NONCE_EXPIRED: "签名请求已过期，请重试。",
+  NONCE_ALREADY_USED: "签名请求已使用，请刷新页面。",
+  WALLET_ALREADY_BOUND: "账户或地址已有绑定，请刷新页面核对。",
+  INTERNAL_ERROR: "服务暂时不可用，请稍后重试。",
+};
+
+export function message(error: unknown) {
+  if (error && typeof error === "object" && "code" in error && error.code === 4001) {
+    return "已取消钱包请求，可以重新尝试。";
+  }
+  if (error instanceof TypeError) return "网络连接失败，请重试。";
+  if (error instanceof Error) return errors[error.message] ?? error.message;
+  return "请求失败，请重试。";
+}
