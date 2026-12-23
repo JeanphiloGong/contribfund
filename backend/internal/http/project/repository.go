@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	identityhttp "github.com/JeanphiloGong/contribfund/internal/http/identity"
@@ -56,6 +57,18 @@ func (h Handler) Repository(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		send(w, 200, map[string]any{"pulls": pulls})
+	case "diff":
+		pr, err := strconv.ParseInt(query.Get("pr"), 10, 64)
+		if err != nil || pr < 1 {
+			fail(w, 400, "INVALID_PULL_REQUEST")
+			return
+		}
+		var diff string
+		if err := h.Git.DoRequest(r.Context(), http.MethodGet, path+"/pulls/"+strconv.FormatInt(pr, 10)+".diff", "", nil, &diff); err != nil {
+			fail(w, 502, "DIFF_UNAVAILABLE")
+			return
+		}
+		send(w, 200, map[string]any{"diff": diff})
 	default:
 		fail(w, 400, "INVALID_VIEW")
 	}

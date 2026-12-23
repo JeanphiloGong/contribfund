@@ -83,6 +83,18 @@ func (c Client) DoRequest(ctx context.Context, method, apiPath, sudoUser string,
 	if response.StatusCode/100 != 2 {
 		return fmt.Errorf("gitea %s returned %d", method, response.StatusCode)
 	}
+	if text, ok := responseTarget.(*string); ok {
+		const maxTextBytes = 2 << 20
+		raw, err := io.ReadAll(io.LimitReader(response.Body, maxTextBytes+1))
+		if err != nil {
+			return err
+		}
+		if len(raw) > maxTextBytes {
+			return errors.New("gitea response exceeds 2 MiB")
+		}
+		*text = string(raw)
+		return nil
+	}
 	return json.NewDecoder(io.LimitReader(response.Body, 4<<20)).Decode(responseTarget)
 }
 

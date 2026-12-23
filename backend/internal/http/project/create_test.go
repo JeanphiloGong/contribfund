@@ -169,6 +169,12 @@ func TestCreateReplay(t *testing.T) {
 			switch r.URL.EscapedPath() {
 			case "/api/v1/repos/jean/CF-Lab":
 				w.Write([]byte(`{"id":42,"full_name":"jean/CF-Lab","default_branch":"trunk"}`))
+			case "/api/v1/repos/jean/CF-Lab/pulls/17.diff":
+				w.Write([]byte("diff --git a/a.go b/a.go\n-old\n+new\n"))
+			case "/api/v1/repos/jean/CF-Lab/pulls/18.diff":
+				w.WriteHeader(http.StatusNotFound)
+			case "/api/v1/repos/jean/CF-Lab/pulls/19.diff":
+				w.Write([]byte(strings.Repeat("x", (2<<20)+1)))
 			case "/api/v1/repos/jean/CF-Lab/pulls":
 				if r.URL.Query().Get("state") != "all" || r.URL.Query().Get("limit") != "50" {
 					t.Errorf("unexpected pull query: %s", r.URL)
@@ -209,9 +215,16 @@ func TestCreateReplay(t *testing.T) {
 		}
 		exec("UPDATE projects SET gitea_repository_id=87 WHERE project_id=$1", projectID)
 		check(session.Token, "view=info", 409, "REPOSITORY_MISMATCH")
+		check(session.Token, "view=diff&pr=17", 409, "REPOSITORY_MISMATCH")
 		exec("UPDATE projects SET gitea_repository_id=42 WHERE project_id=$1", projectID)
 		check(session.Token, "view=info", 200, `"default_branch":"trunk"`)
 		check(session.Token, "view=pulls", 200, `"sha":"abc123"`)
+		check(session.Token, "view=diff&pr=17", 200, `{"diff":"diff --git a/a.go b/a.go\n-old\n+new\n"}`)
+		for _, query := range []string{"view=diff", "view=diff&pr=0", "view=diff&pr=-1", "view=diff&pr=abc"} {
+			check(session.Token, query, 400, "INVALID_PULL_REQUEST")
+		}
+		check(session.Token, "view=diff&pr=18", 502, "DIFF_UNAVAILABLE")
+		check(session.Token, "view=diff&pr=19", 502, "DIFF_UNAVAILABLE")
 		check(session.Token, "view=unknown", 400, "INVALID_VIEW")
 		check(session.Token, "view=info&owner=other&name=other", 200, `"id":42`)
 		check(session.Token, "path=", 200, `[{"type":"dir","path":"docs"}]`)
@@ -234,6 +247,7 @@ func TestCreateReplay(t *testing.T) {
 			VALUES ($1,$2,$3,now(),now())`, other.Hash, otherID, other.ExpiresAt)
 		before := calls.Load()
 		check(other.Token, "view=info", 404, "PROJECT_NOT_FOUND")
+		check(other.Token, "view=diff&pr=17", 404, "PROJECT_NOT_FOUND")
 		check(other.Token, "view=pulls", 404, "PROJECT_NOT_FOUND")
 		check(other.Token, "path=docs", 404, "PROJECT_NOT_FOUND")
 		if calls.Load() != before {

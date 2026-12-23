@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 )
@@ -75,5 +76,26 @@ func TestCreateProjectRepository(t *testing.T) {
 				t.Fatalf("repo=%v err=%v calls=%d", repo, err, calls.Load())
 			}
 		})
+	}
+}
+
+func TestDiffSizeLimit(t *testing.T) {
+	const path = "/repos/jean/CF-Lab/pulls/"
+	text := strings.Repeat("x", 2<<20)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, text)
+		if r.URL.Path == "/api/v1"+path+"2.diff" {
+			fmt.Fprint(w, "x")
+		}
+	}))
+	defer server.Close()
+	c := Client{BaseURL: server.URL, HTTP: server.Client()}
+	var diff string
+	if err := c.DoRequest(t.Context(), http.MethodGet, path+"1.diff", "", nil, &diff); err != nil || diff != text {
+		t.Fatalf("expected complete 2 MiB diff, got %d bytes, err=%v", len(diff), err)
+	}
+	diff = ""
+	if err := c.DoRequest(t.Context(), http.MethodGet, path+"2.diff", "", nil, &diff); err == nil || diff != "" {
+		t.Fatalf("expected oversized diff to be rejected, got %d bytes, err=%v", len(diff), err)
 	}
 }
