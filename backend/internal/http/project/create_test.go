@@ -136,40 +136,64 @@ func TestCreateReplay(t *testing.T) {
 	}
 	t.Log("projects=1 contracts=1 status=pending")
 
-	t.Run("repository info while deployment is pending", func(t *testing.T) {
+	t.Run("repository reads while deployment is pending", func(t *testing.T) {
 		var calls atomic.Int32
 		remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			calls.Add(1)
-			if r.Method != http.MethodGet || r.URL.Path != "/api/v1/repos/jean/CF-Lab" {
-				t.Errorf("unexpected Gitea request: %s %s", r.Method, r.URL)
+			if r.Method != http.MethodGet {
+				t.Errorf("unexpected Gitea method: %s", r.Method)
 			}
-			w.Write([]byte(`{"id":42,"full_name":"jean/CF-Lab","default_branch":"main"}`))
+			switch r.URL.EscapedPath() {
+			case "/api/v1/repos/jean/CF-Lab":
+				w.Write([]byte(`{"id":42,"full_name":"jean/CF-Lab","default_branch":"main"}`))
+			case "/api/v1/repos/jean/CF-Lab/contents/":
+				w.Write([]byte(`[{"type":"dir","path":"docs"}]`))
+			case "/api/v1/repos/jean/CF-Lab/contents/docs":
+				w.Write([]byte(`[{"type":"file","path":"docs/first page.md"}]`))
+			case "/api/v1/repos/jean/CF-Lab/contents/docs/first%20page.md":
+				w.Write([]byte(`{"type":"file","encoding":"base64","content":"SGkK"}`))
+			case "/api/v1/repos/jean/CF-Lab/contents/missing":
+				w.WriteHeader(http.StatusNotFound)
+			case "/api/v1/repos/jean/CF-Lab/contents/invalid":
+				w.Write([]byte("invalid json"))
+			default:
+				t.Errorf("unexpected Gitea request: %s", r.URL)
+			}
 		}))
 		defer remote.Close()
 		h.Git = gitea.Client{BaseURL: remote.URL, HTTP: remote.Client()}
 		router.With(identityhttp.RequireAuthenticatedSession(identity.NewStore(pool), time.Now)).
 			Get("/api/v1/projects/{project_id}/repository", h.Repository)
 
-		check := func(token, view string, status int, want string) {
+		check := func(token, query string, status int, want string) {
 			t.Helper()
-			req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+projectID+"/repository?view="+view, nil)
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+projectID+"/repository?"+query, nil)
 			req.AddCookie(&http.Cookie{Name: "contribfund_session", Value: token})
 			res := httptest.NewRecorder()
 			router.ServeHTTP(res, req)
 			if res.Code != status || !strings.Contains(res.Body.String(), want) {
-				t.Fatalf("view=%s: %d %s", view, res.Code, res.Body)
+				t.Fatalf("query=%s: %d %s", query, res.Code, res.Body)
 			}
 		}
-		check(session.Token, "info", 409, "REPOSITORY_NOT_READY")
+		check(session.Token, "view=info", 409, "REPOSITORY_NOT_READY")
 		if calls.Load() != 0 {
 			t.Fatal("queried Gitea before repository registration")
 		}
 		exec("UPDATE projects SET gitea_repository_id=87 WHERE project_id=$1", projectID)
-		check(session.Token, "info", 409, "REPOSITORY_MISMATCH")
+		check(session.Token, "view=info", 409, "REPOSITORY_MISMATCH")
 		exec("UPDATE projects SET gitea_repository_id=42 WHERE project_id=$1", projectID)
-		check(session.Token, "info", 200, `"default_branch":"main"`)
-		check(session.Token, "unknown", 400, "INVALID_VIEW")
-		check(session.Token, "info&owner=other&name=other", 200, `"id":42`)
+		check(session.Token, "view=info", 200, `"default_branch":"main"`)
+		check(session.Token, "view=unknown", 400, "INVALID_VIEW")
+		check(session.Token, "view=info&owner=other&name=other", 200, `"id":42`)
+		check(session.Token, "path=", 200, `[{"type":"dir","path":"docs"}]`)
+		check(session.Token, "path=docs", 200, `[{"type":"file","path":"docs/first page.md"}]`)
+		check(session.Token, "path=docs%2Ffirst+page.md", 200, `{"type":"file","encoding":"base64","content":"SGkK"}`)
+		for _, path := range []string{"../README.md", "docs/./file", "docs/%2e%2e/file", "docs/%252e%252e/file"} {
+			check(session.Token, "path="+path, 400, "INVALID_REPOSITORY_PATH")
+		}
+		check(session.Token, "path=missing", 502, "CONTENTS_UNAVAILABLE")
+		check(session.Token, "path=invalid", 502, "CONTENTS_UNAVAILABLE")
+
 		otherID := uuid.NewString()
 		other, err := identity.NewSession(otherID, time.Now(), time.Hour)
 		if err != nil {
@@ -180,11 +204,12 @@ func TestCreateReplay(t *testing.T) {
 		exec(`INSERT INTO sessions (session_id_hash,user_id,expires_at,last_seen_at,created_at)
 			VALUES ($1,$2,$3,now(),now())`, other.Hash, otherID, other.ExpiresAt)
 		before := calls.Load()
-		check(other.Token, "info", 404, "PROJECT_NOT_FOUND")
+		check(other.Token, "view=info", 404, "PROJECT_NOT_FOUND")
+		check(other.Token, "path=docs", 404, "PROJECT_NOT_FOUND")
 		if calls.Load() != before {
 			t.Fatal("queried Gitea for a non-owner")
 		}
 		remote.Close()
-		check(session.Token, "info", 502, "GITEA_UNAVAILABLE")
+		check(session.Token, "view=info", 502, "GITEA_UNAVAILABLE")
 	})
 }
