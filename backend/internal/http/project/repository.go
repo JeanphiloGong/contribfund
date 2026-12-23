@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strings"
 
+	identityhttp "github.com/JeanphiloGong/contribfund/internal/http/identity"
 	"github.com/JeanphiloGong/contribfund/internal/integration/gitea"
 )
 
@@ -20,7 +21,7 @@ func (h Handler) Repository(w http.ResponseWriter, r *http.Request) {
 	}
 	path := gitea.RepositoryAPIPath(p.Owner, p.Name)
 	var remote gitea.Repository
-	if err := h.Git.DoRequest(r.Context(), http.MethodGet, path, nil, &remote); err != nil {
+	if err := h.Git.DoRequest(r.Context(), http.MethodGet, path, "", nil, &remote); err != nil {
 		fail(w, 502, "GITEA_UNAVAILABLE")
 		return
 	}
@@ -43,12 +44,59 @@ func (h Handler) Repository(w http.ResponseWriter, r *http.Request) {
 		}
 		var content json.RawMessage
 		contentPath := path + "/contents/" + strings.Join(segments, "/")
-		if err := h.Git.DoRequest(r.Context(), http.MethodGet, contentPath, nil, &content); err != nil {
+		if err := h.Git.DoRequest(r.Context(), http.MethodGet, contentPath, "", nil, &content); err != nil {
 			fail(w, 502, "CONTENTS_UNAVAILABLE")
 			return
 		}
 		send(w, 200, content)
+	case "pulls":
+		var pulls []gitea.PullRequest
+		if err := h.Git.DoRequest(r.Context(), http.MethodGet, path+"/pulls?state=all&limit=50", "", nil, &pulls); err != nil {
+			fail(w, 502, "GITEA_UNAVAILABLE")
+			return
+		}
+		send(w, 200, map[string]any{"pulls": pulls})
 	default:
 		fail(w, 400, "INVALID_VIEW")
 	}
+}
+
+func (h Handler) OpenPull(w http.ResponseWriter, r *http.Request) {
+	p, ok := h.find(w, r)
+	if !ok {
+		return
+	}
+	if p.Repository == nil {
+		fail(w, 409, "REPOSITORY_NOT_READY")
+		return
+	}
+	user, _ := identityhttp.AuthenticatedUserFromContext(r.Context())
+	var in struct {
+		Head  string `json:"head"`
+		Title string `json:"title"`
+	}
+	if !h.input(w, r, &in) {
+		return
+	}
+	if strings.TrimSpace(in.Head) == "" || strings.TrimSpace(in.Title) == "" || strings.Contains(in.Head, ":") {
+		fail(w, 422, "INVALID_PULL_REQUEST")
+		return
+	}
+	path := gitea.RepositoryAPIPath(p.Owner, p.Name)
+	var repo gitea.Repository
+	var pr gitea.PullRequest
+	if err := h.Git.DoRequest(r.Context(), http.MethodGet, path, "", nil, &repo); err != nil {
+		fail(w, 502, "GITEA_UNAVAILABLE")
+		return
+	}
+	if repo.ID != *p.Repository {
+		fail(w, 409, "REPOSITORY_MISMATCH")
+		return
+	}
+	if err := h.Git.DoRequest(r.Context(), http.MethodPost, path+"/pulls", user.GiteaLogin,
+		map[string]string{"title": in.Title, "head": in.Head, "base": repo.DefaultBranch}, &pr); err != nil {
+		fail(w, 422, "PULL_REQUEST_CREATE_FAILED")
+		return
+	}
+	send(w, 201, pr)
 }

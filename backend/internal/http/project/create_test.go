@@ -136,16 +136,44 @@ func TestCreateReplay(t *testing.T) {
 	}
 	t.Log("projects=1 contracts=1 status=pending")
 
-	t.Run("repository reads while deployment is pending", func(t *testing.T) {
-		var calls atomic.Int32
+	t.Run("repository access while deployment is pending", func(t *testing.T) {
+		var calls, writes atomic.Int32
+		const pull = `{"number":17,"title":"Check README","state":"open","merged":false,
+			"user":{"id":17,"login":"jean"},"head":{"sha":"abc123"},"base":{"ref":"trunk","repo":{"id":42}}}`
 		remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			calls.Add(1)
+			if r.Method == http.MethodPost && r.URL.Path == "/api/v1/repos/jean/CF-Lab/pulls" {
+				writes.Add(1)
+				var input map[string]string
+				if err := json.NewDecoder(r.Body).Decode(&input); err != nil || input["base"] != "trunk" ||
+					input["title"] != "Check README" || r.Header.Get("Sudo") != "jean" {
+					t.Errorf("unexpected PR request: %v sudo=%q err=%v", input, r.Header.Get("Sudo"), err)
+				}
+				if input["head"] == "denied" {
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				if input["head"] != "docs-check" {
+					t.Errorf("unexpected head: %q", input["head"])
+				}
+				w.WriteHeader(http.StatusCreated)
+				w.Write([]byte(pull))
+				return
+			}
+			if r.Header.Get("Sudo") != "" {
+				t.Error("unexpected Sudo header on repository read")
+			}
 			if r.Method != http.MethodGet {
 				t.Errorf("unexpected Gitea method: %s", r.Method)
 			}
 			switch r.URL.EscapedPath() {
 			case "/api/v1/repos/jean/CF-Lab":
-				w.Write([]byte(`{"id":42,"full_name":"jean/CF-Lab","default_branch":"main"}`))
+				w.Write([]byte(`{"id":42,"full_name":"jean/CF-Lab","default_branch":"trunk"}`))
+			case "/api/v1/repos/jean/CF-Lab/pulls":
+				if r.URL.Query().Get("state") != "all" || r.URL.Query().Get("limit") != "50" {
+					t.Errorf("unexpected pull query: %s", r.URL)
+				}
+				w.Write([]byte("[" + pull + "]"))
 			case "/api/v1/repos/jean/CF-Lab/contents/":
 				w.Write([]byte(`[{"type":"dir","path":"docs"}]`))
 			case "/api/v1/repos/jean/CF-Lab/contents/docs":
@@ -182,7 +210,8 @@ func TestCreateReplay(t *testing.T) {
 		exec("UPDATE projects SET gitea_repository_id=87 WHERE project_id=$1", projectID)
 		check(session.Token, "view=info", 409, "REPOSITORY_MISMATCH")
 		exec("UPDATE projects SET gitea_repository_id=42 WHERE project_id=$1", projectID)
-		check(session.Token, "view=info", 200, `"default_branch":"main"`)
+		check(session.Token, "view=info", 200, `"default_branch":"trunk"`)
+		check(session.Token, "view=pulls", 200, `"sha":"abc123"`)
 		check(session.Token, "view=unknown", 400, "INVALID_VIEW")
 		check(session.Token, "view=info&owner=other&name=other", 200, `"id":42`)
 		check(session.Token, "path=", 200, `[{"type":"dir","path":"docs"}]`)
@@ -205,10 +234,55 @@ func TestCreateReplay(t *testing.T) {
 			VALUES ($1,$2,$3,now(),now())`, other.Hash, otherID, other.ExpiresAt)
 		before := calls.Load()
 		check(other.Token, "view=info", 404, "PROJECT_NOT_FOUND")
+		check(other.Token, "view=pulls", 404, "PROJECT_NOT_FOUND")
 		check(other.Token, "path=docs", 404, "PROJECT_NOT_FOUND")
 		if calls.Load() != before {
 			t.Fatal("queried Gitea for a non-owner")
 		}
+		t.Run("create pull request", func(t *testing.T) {
+			router.With(identityhttp.RequireAuthenticatedSession(identity.NewStore(pool), time.Now)).
+				Post("/api/v1/projects/{project_id}/pulls", h.OpenPull)
+			const body = `{"head":"docs-check","title":"Check README"}`
+			open := func(token, origin, input string, status int) {
+				t.Helper()
+				req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+projectID+"/pulls", strings.NewReader(input))
+				if token != "" {
+					req.AddCookie(&http.Cookie{Name: "contribfund_session", Value: token})
+				}
+				req.Header.Set("Origin", origin)
+				req.Header.Set("Sudo", "other")
+				req.Header.Set("Content-Type", "application/json")
+				res := httptest.NewRecorder()
+				router.ServeHTTP(res, req)
+				if res.Code != status {
+					t.Fatalf("expected %d, got %d %s", status, res.Code, res.Body)
+				}
+				if status == 201 {
+					var pr gitea.PullRequest
+					if err := json.Unmarshal(res.Body.Bytes(), &pr); err != nil || pr.Number != 17 || pr.Author.ID != 17 ||
+						pr.Head.SHA != "abc123" || pr.Base.Ref != "trunk" || pr.Base.Repo.ID != 42 {
+						t.Fatalf("unexpected PR: %s", res.Body)
+					}
+				}
+			}
+			open("", h.Origin, body, 401)
+			open(other.Token, h.Origin, body, 404)
+			open(session.Token, "https://other.invalid", body, 403)
+			open(session.Token, h.Origin, `{"head":"docs-check","title":"test","base":"main"}`, 400)
+			open(session.Token, h.Origin, `{"head":"alice:docs-check","title":"test"}`, 422)
+			open(session.Token, h.Origin, `{"head":"docs-check","title":" "}`, 422)
+			exec("UPDATE projects SET gitea_repository_id=87 WHERE project_id=$1", projectID)
+			open(session.Token, h.Origin, body, 409)
+			exec("UPDATE projects SET gitea_repository_id=42 WHERE project_id=$1", projectID)
+			if writes.Load() != 0 {
+				t.Fatal("sent a rejected request to Gitea")
+			}
+			open(session.Token, h.Origin, body, 201)
+			open(session.Token, h.Origin, strings.Replace(body, "docs-check", "denied", 1), 422)
+			if writes.Load() != 2 {
+				t.Fatal("expected exactly one attempt per authorized request")
+			}
+		})
 		remote.Close()
 		check(session.Token, "view=info", 502, "GITEA_UNAVAILABLE")
 	})

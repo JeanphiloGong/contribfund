@@ -29,11 +29,29 @@ type Repository struct {
 	Private       bool   `json:"private"`
 }
 
+type PullRequest struct {
+	Head struct {
+		SHA string `json:"sha"`
+	} `json:"head"`
+	Number int64  `json:"number"`
+	Title  string `json:"title"`
+	Merged bool   `json:"merged"`
+	State  string `json:"state"`
+	Author struct {
+		ID    int64  `json:"id"`
+		Login string `json:"login"`
+	} `json:"user"`
+	Base struct {
+		Ref  string     `json:"ref"`
+		Repo Repository `json:"repo"`
+	} `json:"base"`
+}
+
 func RepositoryAPIPath(owner, repositoryName string) string {
 	return "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repositoryName)
 }
 
-func (c Client) DoRequest(ctx context.Context, method, apiPath string, requestBody any, responseTarget any) error {
+func (c Client) DoRequest(ctx context.Context, method, apiPath, sudoUser string, requestBody any, responseTarget any) error {
 	var body io.Reader
 	if requestBody != nil {
 		raw, err := json.Marshal(requestBody)
@@ -48,6 +66,9 @@ func (c Client) DoRequest(ctx context.Context, method, apiPath string, requestBo
 	}
 	request.Header.Set("Authorization", "token "+c.Token)
 	request.Header.Set("Content-Type", "application/json")
+	if sudoUser != "" {
+		request.Header.Set("Sudo", sudoUser)
+	}
 	response, err := c.HTTP.Do(request)
 	if err != nil {
 		return err
@@ -69,12 +90,12 @@ func (c Client) GetOrCreateProjectRepository(ctx context.Context, owner, reposit
 	var repo Repository
 	projectMarker := "ContribFund project " + projectID
 	apiPath := RepositoryAPIPath(owner, repositoryName)
-	err := c.DoRequest(ctx, http.MethodGet, apiPath, nil, &repo)
+	err := c.DoRequest(ctx, http.MethodGet, apiPath, "", nil, &repo)
 	if errors.Is(err, ErrMissing) {
-		err = c.DoRequest(ctx, http.MethodPost, "/admin/users/"+url.PathEscape(owner)+"/repos",
+		err = c.DoRequest(ctx, http.MethodPost, "/admin/users/"+url.PathEscape(owner)+"/repos", "",
 			map[string]any{"name": repositoryName, "description": projectMarker, "auto_init": true, "private": false}, &repo)
 		if errors.Is(err, ErrConflict) {
-			err = c.DoRequest(ctx, http.MethodGet, apiPath, nil, &repo)
+			err = c.DoRequest(ctx, http.MethodGet, apiPath, "", nil, &repo)
 		}
 	}
 	if err != nil {
