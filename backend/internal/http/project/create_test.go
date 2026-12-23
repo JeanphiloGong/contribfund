@@ -6,11 +6,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	identityhttp "github.com/JeanphiloGong/contribfund/internal/http/identity"
 	"github.com/JeanphiloGong/contribfund/internal/identity"
+	"github.com/JeanphiloGong/contribfund/internal/integration/gitea"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -133,4 +135,56 @@ func TestCreateReplay(t *testing.T) {
 		t.Fatalf("unexpected detail: %d %s", res.Code, res.Body)
 	}
 	t.Log("projects=1 contracts=1 status=pending")
+
+	t.Run("repository info while deployment is pending", func(t *testing.T) {
+		var calls atomic.Int32
+		remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			if r.Method != http.MethodGet || r.URL.Path != "/api/v1/repos/jean/CF-Lab" {
+				t.Errorf("unexpected Gitea request: %s %s", r.Method, r.URL)
+			}
+			w.Write([]byte(`{"id":42,"full_name":"jean/CF-Lab","default_branch":"main"}`))
+		}))
+		defer remote.Close()
+		h.Git = gitea.Client{BaseURL: remote.URL, HTTP: remote.Client()}
+		router.With(identityhttp.RequireAuthenticatedSession(identity.NewStore(pool), time.Now)).
+			Get("/api/v1/projects/{project_id}/repository", h.Repository)
+
+		check := func(token, view string, status int, want string) {
+			t.Helper()
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+projectID+"/repository?view="+view, nil)
+			req.AddCookie(&http.Cookie{Name: "contribfund_session", Value: token})
+			res := httptest.NewRecorder()
+			router.ServeHTTP(res, req)
+			if res.Code != status || !strings.Contains(res.Body.String(), want) {
+				t.Fatalf("view=%s: %d %s", view, res.Code, res.Body)
+			}
+		}
+		check(session.Token, "info", 409, "REPOSITORY_NOT_READY")
+		if calls.Load() != 0 {
+			t.Fatal("queried Gitea before repository registration")
+		}
+		exec("UPDATE projects SET gitea_repository_id=87 WHERE project_id=$1", projectID)
+		check(session.Token, "info", 409, "REPOSITORY_MISMATCH")
+		exec("UPDATE projects SET gitea_repository_id=42 WHERE project_id=$1", projectID)
+		check(session.Token, "info", 200, `"default_branch":"main"`)
+		check(session.Token, "unknown", 400, "INVALID_VIEW")
+		check(session.Token, "info&owner=other&name=other", 200, `"id":42`)
+		otherID := uuid.NewString()
+		other, err := identity.NewSession(otherID, time.Now(), time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		exec(`INSERT INTO users (user_id,gitea_user_id,gitea_login,created_at,updated_at)
+			VALUES ($1,18,'alice',now(),now())`, otherID)
+		exec(`INSERT INTO sessions (session_id_hash,user_id,expires_at,last_seen_at,created_at)
+			VALUES ($1,$2,$3,now(),now())`, other.Hash, otherID, other.ExpiresAt)
+		before := calls.Load()
+		check(other.Token, "info", 404, "PROJECT_NOT_FOUND")
+		if calls.Load() != before {
+			t.Fatal("queried Gitea for a non-owner")
+		}
+		remote.Close()
+		check(session.Token, "info", 502, "GITEA_UNAVAILABLE")
+	})
 }

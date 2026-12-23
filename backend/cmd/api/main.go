@@ -121,6 +121,7 @@ func run() error {
 	routes.With(required).Post("/api/v1/projects", projects.Create)
 	routes.With(optional).Get("/api/v1/projects/{project_id}", projects.Detail)
 	routes.With(optional).Get("/api/v1/projects/{owner}/{name}", projects.Detail)
+	routes.With(optional).Get("/api/v1/projects/{project_id}/repository", projects.Repository)
 	workerCtx, stopWorker := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	done := make(chan struct{})
 	go func() {
