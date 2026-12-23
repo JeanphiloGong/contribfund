@@ -297,6 +297,9 @@ func TestCreateReplay(t *testing.T) {
 				t.Fatal("expected exactly one attempt per authorized request")
 			}
 		})
+		t.Run("review pull request", func(t *testing.T) {
+			testReviewPull(t, h, projectID, session.Token, other.Token)
+		})
 		remote.Close()
 		check(session.Token, "view=info", 502, "GITEA_UNAVAILABLE")
 	})
