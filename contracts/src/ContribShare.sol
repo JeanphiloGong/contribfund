@@ -23,6 +23,7 @@ contract ContribShare is ERC20, Ownable2Step {
     uint256 public maxSupply;
     uint256 public cumulativeIssued;
     address public founder;
+    bool public initialized;
     uint256 public remainingFounder;
     uint256 public remainingRewards;
     uint256 public remainingFunding;
@@ -67,6 +68,21 @@ contract ContribShare is ERC20, Ownable2Step {
         remainingFunding = p.funding;
         unallocated = p.unallocated;
         emit Configured(p.founder, p.cap);
+    }
+
+    function issueFounders() external onlyOwner {
+        uint256 amount = remainingFounder;
+        if (initialized || amount == 0) revert InvalidInput();
+
+        remainingFounder = 0;
+        initialized = true;
+        _issue(founder, amount);
+    }
+
+    function _issue(address to, uint256 amount) private {
+        if (amount == 0 || cumulativeIssued + amount > maxSupply) revert InvalidInput();
+        cumulativeIssued += amount;
+        _mint(to, amount);
     }
 
     function _update(address from, address to, uint256 amount) internal override {
