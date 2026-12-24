@@ -3,6 +3,8 @@ import { useEffect, useState } from "react";
 import { api, message } from "@/app/lib/client";
 import { Button } from "@/components/ui/button";
 import { DiffView } from "./DiffView";
+import { MergeConditions } from "./MergeConditions";
+import { Reward } from "./Reward";
 import type { Pull } from "./page";
 
 export function Changes({ base, pr }: { base: string; pr: Pull }) {
@@ -48,6 +50,8 @@ export function Changes({ base, pr }: { base: string; pr: Pull }) {
   if (!files.length) return <p role="status">没有可显示的文件变更</p>;
 
   const file = files[index];
+  const reviewable = pr.state === "open" && !pr.merged && pr.base.ref === pr.base.repo.default_branch;
+  const pullPath = base + "/pulls/" + pr.number;
   return (
     <>
       <h3 className="pt-3 text-lg font-semibold">文件变更 · {files.length}</h3>
@@ -84,15 +88,22 @@ export function Changes({ base, pr }: { base: string; pr: Pull }) {
               key={index}
               file={file}
               sha={pr.head.sha}
-              endpoint={pr.state === "open" && !pr.merged && pr.base.ref === pr.base.repo.default_branch
-                ? base + "/pulls/" + pr.number + "/reviews"
-                : undefined}
+              endpoint={reviewable ? pullPath + "/reviews" : undefined}
             />
           ) : (
             <p className="break-all p-5 text-sm">{file.name} · 无可定位的文本行，请到 Gitea 核对文件</p>
           )}
         </div>
       </div>
+      {reviewable && (files.every((item) => item.hunks.length > 0) ? (
+        <MergeConditions path={pullPath + "/merge-check"} sha={pr.head.sha}>
+          <Reward sha={pr.head.sha} />
+        </MergeConditions>
+      ) : (
+        <p role="status" className="pt-3 text-sm text-muted-foreground">
+          部分文件无法显示文本差异，请先到 Gitea 核对。奖励预览已暂停。
+        </p>
+      ))}
     </>
   );
 }
