@@ -2,9 +2,10 @@
 pragma solidity 0.8.24;
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {ContribShare} from "../../sdk/ContribShare.sol";
+import {ContribRewardShare} from "../../sdk/ContribRewardShare.sol";
 import {CorporateTreasury} from "./CorporateTreasury.sol";
 
-contract Corporate is ContribShare {
+contract Corporate is ContribRewardShare {
     error InvalidInput();
     CorporateTreasury public immutable treasury;
     IERC20 public immutable settlementToken;
@@ -83,5 +84,15 @@ contract Corporate is ContribShare {
             revert InvalidInput();
         }
         super._update(from, to, amount);
+    }
+
+    function _rewardCapacity(address recipient) internal view override returns (uint256) {
+        if (!initialized || recipient == address(treasury)) revert InvalidInput();
+        return remainingRewards;
+    }
+
+    function _deliverReward(address recipient, uint256 amount) internal override {
+        remainingRewards -= amount;
+        _issue(recipient, amount);
     }
 }
