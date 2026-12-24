@@ -8,6 +8,30 @@ import {ContribRewardShare} from "../src/sdk/ContribRewardShare.sol";
 import {IContributionReward} from "../src/sdk/IContributionReward.sol";
 
 contract RewardTest is LifecycleTest {
+    function testReservationKeepsSharesUnissuedUntilRelease() public {
+        bytes32 decision = "decision-17";
+        bytes32 key = keccak256("repo7-merge17");
+        s.configure(Corporate.Plan(1000e6, address(this), 300e6, 400e6, 200e6, 100e6));
+        s.issueFounders();
+
+        IContributionReward rewards = s;
+        rewards.reserveReward(decision, alice, 50e6);
+
+        assertEq(s.balanceOf(alice), 0);
+        assertEq(s.totalSupply(), 300e6);
+        assertEq(s.remainingRewards(), 400e6);
+        assertEq(rewards.lockedRewards(), 50e6);
+        assertFalse(rewards.contributionIssued(key));
+
+        rewards.releaseReward(decision, key);
+
+        assertEq(s.balanceOf(alice), 50e6);
+        assertEq(s.totalSupply(), 350e6);
+        assertEq(s.remainingRewards(), 350e6);
+        assertEq(rewards.lockedRewards(), 0);
+        assertTrue(rewards.contributionIssued(key));
+    }
+
     function testAward() public {
         bytes32 decision = "decision-17";
         bytes32 key = keccak256("repo7-merge17");
