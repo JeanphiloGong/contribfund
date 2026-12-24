@@ -1,6 +1,6 @@
 "use client";
 
-import { Moon, Sun, Wallet } from "lucide-react";
+import { Moon, Plus, Sun, Wallet } from "lucide-react";
 import Link from "next/link";
 import { useTheme } from "next-themes";
 import { Button } from "@/components/ui/button";
@@ -18,11 +18,28 @@ export function Header() {
         ContribFund
       </Link>
       <nav className="flex items-center gap-2 sm:gap-5" aria-label="主导航">
-        <Link href="/settings/wallet" className="flex items-center gap-2 text-sm font-medium" aria-label="钱包设置">
-          <Wallet size={19} /><span className="hidden sm:inline">钱包设置</span>
+        <Link
+          href="/projects/new"
+          aria-label="创建项目"
+          className="flex min-h-11 items-center gap-1 text-sm font-medium"
+        >
+          <Plus size={18} />
+          <span className="hidden sm:inline">创建项目</span>
         </Link>
-        <Button variant="ghost" size="icon" aria-label="切换明暗主题"
-          onClick={() => setTheme(resolvedTheme === "dark" ? "light" : "dark")}>
+        <Link
+          href="/settings/wallet"
+          className="flex items-center gap-2 text-sm font-medium"
+          aria-label="钱包设置"
+        >
+          <Wallet size={19} />
+          <span className="hidden sm:inline">钱包设置</span>
+        </Link>
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label="切换明暗主题"
+          onClick={() => setTheme(resolvedTheme === "dark" ? "light" : "dark")}
+        >
           <Moon size={20} className="dark:hidden" />
           <Sun size={20} className="hidden dark:block" />
         </Button>
