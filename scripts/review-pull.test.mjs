@@ -77,3 +77,22 @@ test("checks the reviewed SHA without caching and surfaces a stale review", asyn
   assert.equal((await check(17, "abc")).ready, false);
   await assert.rejects(check(17, "old"), /REVIEW_STALE/);
 });
+
+test("recovery only reads the original PR and leaves uncertain results pending", async () => {
+  const source = readFileSync(new URL("recover-merge.js", import.meta.url), "utf8");
+  const pulls = [pull];
+  const recover = runInNewContext(source + "\nrecoverMerge", {
+    async repoRead(query) {
+      assert.deepEqual({ ...query }, { view: "pulls" });
+      return { pulls };
+    },
+  });
+  assert.match(await recover(17, "abc", 7), /保留原锁/);
+  pulls[0] = { ...pull, state: "closed" };
+  assert.match(await recover(17, "abc", 7), /保留原锁/);
+  pulls[0].merged = true;
+  assert.match(await recover(17, "abc", 7), /D\.02/);
+  await assert.rejects(recover(17, "old", 7), /不符/);
+  await assert.rejects(recover(17, "abc", 8), /不符/);
+  await assert.rejects(recover(18, "abc", 7), /未包含/);
+});
