@@ -6,6 +6,7 @@ import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { api, message } from "@/app/lib/client";
 import { Button } from "@/components/ui/button";
+import { Changes } from "./Changes";
 
 type Project = { path: string; gitea: { repositoryId: string } | null };
 export type Pull = {
@@ -96,6 +97,7 @@ function Workspace({ base }: { base: string }) {
           <h2 className="break-words text-xl font-semibold">#{pr.number} {pr.title}</h2>
           <p className="break-all text-sm text-muted-foreground">{pr.user.login} → {pr.base.ref}</p>
           <code className="block break-all text-sm">HEAD {pr.head.sha}</code>
+          <Changes key={pr.number + ":" + pr.head.sha} base={base} pr={pr} />
         </section>
       )}
     </div>
