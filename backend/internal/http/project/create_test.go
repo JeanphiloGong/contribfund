@@ -303,4 +303,7 @@ func TestCreateReplay(t *testing.T) {
 		remote.Close()
 		check(session.Token, "view=info", 502, "GITEA_UNAVAILABLE")
 	})
+	t.Run("merge reviewed pull request", func(t *testing.T) {
+		testMergePull(t, h, projectID, session.Token)
+	})
 }
