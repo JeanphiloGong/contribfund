@@ -2,8 +2,8 @@
 pragma solidity 0.8.24;
 import {Test} from "forge-std/Test.sol";
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
-import {ContribShare} from "../src/ContribShare.sol";
-import {ProjectTreasury} from "../src/ProjectTreasury.sol";
+import {Corporate} from "../src/templates/corporate/Corporate.sol";
+import {CorporateTreasury} from "../src/templates/corporate/CorporateTreasury.sol";
 
 contract Asset is ERC20 {
     constructor() ERC20("Test Asset", "U") {}
@@ -19,15 +19,15 @@ contract Asset is ERC20 {
 
 contract LifecycleTest is Test {
     Asset internal u;
-    ContribShare internal s;
-    ProjectTreasury internal t;
+    Corporate internal s;
+    CorporateTreasury internal t;
     address internal alice = address(0xA);
     address internal bob = address(0xB);
     uint256 internal constant UNIT = 1e6;
 
     function setUp() public {
         u = new Asset();
-        s = new ContribShare("jean/CF-Lab", "CFLAB", address(u), address(this));
+        s = new Corporate("jean/CF-Lab", "CFLAB", address(u), address(this));
         t = s.treasury();
     }
 
@@ -44,14 +44,14 @@ contract LifecycleTest is Test {
         assertEq(s.totalSupply(), 0);
         assertEq(s.balanceOf(address(t)), 0);
         assertEq(u.balanceOf(address(t)), 0);
-        vm.expectRevert(ContribShare.InvalidInput.selector);
-        new ContribShare("bad", "BAD", address(0), alice);
+        vm.expectRevert(Corporate.InvalidInput.selector);
+        new Corporate("bad", "BAD", address(0), alice);
     }
 
     function testRejectDirectDeposits() public {
-        vm.expectRevert(ContribShare.InvalidInput.selector);
+        vm.expectRevert(Corporate.InvalidInput.selector);
         s.transfer(address(s), 1);
-        vm.expectRevert(ContribShare.InvalidInput.selector);
+        vm.expectRevert(Corporate.InvalidInput.selector);
         s.transfer(address(t), 1);
     }
 }

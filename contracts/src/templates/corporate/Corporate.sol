@@ -1,15 +1,21 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.24;
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
-import {Ownable2Step} from "@openzeppelin/contracts/access/Ownable2Step.sol";
-import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
-import {ProjectTreasury} from "./ProjectTreasury.sol";
+import {ContribShare} from "../../sdk/ContribShare.sol";
+import {CorporateTreasury} from "./CorporateTreasury.sol";
 
-contract ContribShare is ERC20, Ownable2Step {
+contract Corporate is ContribShare {
     error InvalidInput();
-    ProjectTreasury public immutable treasury;
+    CorporateTreasury public immutable treasury;
     IERC20 public immutable settlementToken;
+
+    constructor(string memory name_, string memory symbol_, address asset, address admin)
+        ContribShare(name_, symbol_, 6, admin)
+    {
+        if (asset.code.length == 0) revert InvalidInput();
+        settlementToken = IERC20(asset);
+        treasury = new CorporateTreasury(settlementToken, admin);
+    }
 
     struct Plan {
         uint256 cap;
@@ -30,19 +36,6 @@ contract ContribShare is ERC20, Ownable2Step {
     uint256 public unallocated;
 
     event Configured(address indexed founder, uint256 cap);
-
-    constructor(string memory name_, string memory symbol_, address asset, address admin)
-        ERC20(name_, symbol_)
-        Ownable(admin)
-    {
-        if (asset.code.length == 0) revert InvalidInput();
-        settlementToken = IERC20(asset);
-        treasury = new ProjectTreasury(settlementToken, admin);
-    }
-
-    function decimals() public pure override returns (uint8) {
-        return 6;
-    }
 
     function validatePlan(Plan calldata p) public view {
         if (p.founder == address(0) || p.founder == address(this) || p.founder == address(treasury))
