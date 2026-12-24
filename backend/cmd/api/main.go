@@ -98,7 +98,7 @@ func run() error {
 	}
 	chainCtx, stopChain := context.WithTimeout(context.Background(), 10*time.Second)
 	defer stopChain()
-	chain, err := aevum.New(chainCtx, os.Getenv("AEVUM_RPC_URL"), os.Getenv("CONTRIBSHARE_ARTIFACT"),
+	chain, err := aevum.New(chainCtx, os.Getenv("AEVUM_RPC_URL"), os.Getenv("CORPORATE_ARTIFACT"),
 		os.Getenv("AEVUM_DEPLOYER_KEY"), common.HexToAddress(settlement))
 	if err != nil {
 		return err
