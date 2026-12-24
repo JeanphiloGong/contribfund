@@ -68,6 +68,11 @@ function Detail({ id }: { id: string }) {
     <section className="mx-auto max-w-3xl px-5 py-12">
       <p className="text-sm text-muted-foreground">项目详情 · Aevum 测试网</p>
       <h1 className="my-3 break-all text-3xl font-bold">{project?.path ?? "项目详情"}</h1>
+      {project?.gitea && (
+        <Button asChild variant="ghost">
+          <Link href={"/projects/" + encodeURIComponent(id) + "/review"}>查看合并请求</Link>
+        </Button>
+      )}
       <p className="break-all text-sm text-muted-foreground">项目 ID {id}</p>
       {error && (
         <div role="alert" className="mt-5 grid justify-items-start gap-3">
