@@ -83,7 +83,7 @@ function Detail({ id }: { id: string }) {
             <dt>仓库 ID</dt>
             <dd>{project.gitea?.repositoryId ?? "尚未确认"}</dd>
             <dt>代币符号</dt>
-            <dd>{contract.symbol}</dd>
+            <dd className="break-all">{contract.symbol}</dd>
             <dt>合约状态</dt>
             <dd role="status">{states[contract.status]}</dd>
             <dt>交易哈希</dt>

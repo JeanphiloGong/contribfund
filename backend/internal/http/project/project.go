@@ -9,7 +9,6 @@ import (
 	"log"
 	"net/http"
 	"regexp"
-	"strings"
 	"unicode/utf8"
 
 	identityhttp "github.com/JeanphiloGong/contribfund/internal/http/identity"
@@ -31,7 +30,6 @@ type Handler struct {
 }
 
 var nameFormat = regexp.MustCompile(`^[A-Za-z0-9]+(-[A-Za-z0-9]+)*$`)
-var symbolFormat = regexp.MustCompile(`^[A-Za-z0-9]{2,12}$`)
 
 func send(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -66,7 +64,6 @@ func (h Handler) input(w http.ResponseWriter, r *http.Request, value any) bool {
 type createInput struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
-	Symbol      string `json:"tokenSymbol"`
 	ChainID     int64  `json:"chainId"`
 }
 
@@ -82,11 +79,10 @@ func (h Handler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 	key := r.Header.Get("Idempotency-Key")
 	if key == "" || len(key) > 255 || len(in.Name) > 64 || !nameFormat.MatchString(in.Name) ||
-		utf8.RuneCountInString(in.Description) > 2000 || !symbolFormat.MatchString(in.Symbol) || in.ChainID != 44005 {
+		utf8.RuneCountInString(in.Description) > 2000 || in.ChainID != 44005 {
 		fail(w, 422, "INVALID_PROJECT_INPUT")
 		return
 	}
-	in.Symbol = strings.ToUpper(in.Symbol)
 	body, _ := json.Marshal(in)
 	hash := fmt.Sprintf("%x", sha256.Sum256(body))
 	ctx := r.Context()
@@ -116,16 +112,12 @@ func (h Handler) Create(w http.ResponseWriter, r *http.Request) {
 			projectID, user.ID, user.GiteaLogin, in.Name, in.Description, key, hash)
 		if err == nil {
 			_, err = tx.Exec(ctx, `INSERT INTO project_contracts
-                (project_id,chain_id,token_symbol,initial_owner) VALUES ($1,$2,$3,$4)`,
-				projectID, in.ChainID, in.Symbol, user.ActiveWalletBinding.WalletAddress)
+                (project_id,chain_id,initial_owner) VALUES ($1,$2,$3)`,
+				projectID, in.ChainID, user.ActiveWalletBinding.WalletAddress)
 		}
 		var conflict *pgconn.PgError
-		if errors.As(err, &conflict) && conflict.Code == "23505" {
-			code := "PROJECT_NAME_TAKEN"
-			if conflict.ConstraintName == "project_contracts_chain_id_token_symbol_key" {
-				code = "TOKEN_SYMBOL_TAKEN"
-			}
-			fail(w, 409, code)
+		if errors.As(err, &conflict) && conflict.ConstraintName == "projects_owner_name" {
+			fail(w, 409, "PROJECT_NAME_TAKEN")
 			return
 		}
 	}
@@ -140,14 +132,14 @@ func (h Handler) Create(w http.ResponseWriter, r *http.Request) {
 }
 
 type projectRecord struct {
-	ID, OwnerID, Owner, Name, Description, Symbol, ContractStatus string
-	Repository                                                    *int64
-	Address, TxHash                                               *string
+	ID, OwnerID, Owner, Name, Description, ContractStatus string
+	Repository                                            *int64
+	Address, TxHash                                       *string
 }
 
 func (h Handler) find(w http.ResponseWriter, r *http.Request) (projectRecord, bool) {
 	var p projectRecord
-	query := `SELECT project_id::text,owner_id::text,gitea_owner,name,description,token_symbol,
+	query := `SELECT project_id::text,owner_id::text,gitea_owner,name,description,
         status,gitea_repository_id,contract_address,deployment_tx_hash
         FROM projects JOIN project_contracts USING (project_id)`
 	var args []any
@@ -164,7 +156,7 @@ func (h Handler) find(w http.ResponseWriter, r *http.Request) (projectRecord, bo
 		args = []any{id}
 	}
 	err := h.Pool.QueryRow(r.Context(), query, args...).Scan(&p.ID, &p.OwnerID, &p.Owner, &p.Name, &p.Description,
-		&p.Symbol, &p.ContractStatus, &p.Repository, &p.Address, &p.TxHash)
+		&p.ContractStatus, &p.Repository, &p.Address, &p.TxHash)
 	if errors.Is(err, pgx.ErrNoRows) {
 		fail(w, 404, "PROJECT_NOT_FOUND")
 		return p, false
@@ -191,7 +183,7 @@ func (h Handler) Detail(w http.ResponseWriter, r *http.Request) {
 	if p.Repository != nil {
 		repository = map[string]any{"repositoryId": fmt.Sprint(*p.Repository), "owner": p.Owner, "name": p.Name, "status": "ready"}
 	}
-	contract := map[string]any{"chainId": 44005, "name": path, "symbol": p.Symbol,
+	contract := map[string]any{"chainId": 44005, "name": path, "symbol": p.Name + "@" + p.Owner,
 		"status": p.ContractStatus, "contractAddress": p.Address, "deploymentTxHash": p.TxHash}
 	send(w, 200, map[string]any{"projectId": p.ID, "path": path, "name": p.Name, "description": p.Description,
 		"gitea": repository, "contract": contract, "canMaintain": true})

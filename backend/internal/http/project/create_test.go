@@ -66,15 +66,15 @@ func TestCreateReplay(t *testing.T) {
 		router.ServeHTTP(res, req)
 		return res
 	}
-	const body = `{"name":"CF-Lab","tokenSymbol":"CFLAB","chainId":44005}`
+	const body = `{"name":"Ichigo","chainId":44005}`
 	for _, invalid := range []string{"", "CF Lab", "-lab", "lab-", "cf--lab", strings.Repeat("a", 65)} {
-		res := post(strings.Replace(body, "CF-Lab", invalid, 1), "attempt-1")
+		res := post(strings.Replace(body, "Ichigo", invalid, 1), "attempt-1")
 		if res.Code != 422 || !strings.Contains(res.Body.String(), "INVALID_PROJECT_INPUT") {
 			t.Fatalf("name=%q: %d %s", invalid, res.Code, res.Body)
 		}
 	}
-	if res := post(strings.Replace(body, "CFLAB", "cfı", 1), "attempt-1"); res.Code != 422 {
-		t.Fatalf("non-ASCII token symbol: %d %s", res.Code, res.Body)
+	if res := post(`{"name":"Ichigo","chainId":44005,"tokenSymbol":"FAKE"}`, "attempt-1"); res.Code != 400 {
+		t.Fatalf("unexpected symbol override response: %d %s", res.Code, res.Body)
 	}
 	start := make(chan struct{})
 	replies := make(chan *httptest.ResponseRecorder, 2)
@@ -95,17 +95,20 @@ func TestCreateReplay(t *testing.T) {
 	if projectID != decode(b) {
 		t.Fatal("same key returned different projects")
 	}
-	conflict := post(strings.Replace(body, "CF-Lab", "cf-other", 1), "attempt-1")
+	conflict := post(strings.Replace(body, "Ichigo", "cf-other", 1), "attempt-1")
 	if conflict.Code != 409 || !strings.Contains(conflict.Body.String(), "IDEMPOTENCY_KEY_REUSED") {
 		t.Fatalf("expected conflict: %d %s", conflict.Code, conflict.Body)
 	}
-	duplicate := post(`{"name":"cf-lab","tokenSymbol":"OTHER","chainId":44005}`, "attempt-2")
+	duplicate := post(`{"name":"ichigo","chainId":44005}`, "attempt-2")
 	if duplicate.Code != 409 || !strings.Contains(duplicate.Body.String(), "PROJECT_NAME_TAKEN") {
 		t.Fatalf("expected name conflict: %d %s", duplicate.Code, duplicate.Body)
 	}
-	taken := post(strings.Replace(body, "CF-Lab", "another", 1), "attempt-3")
-	if taken.Code != 409 || !strings.Contains(taken.Body.String(), "TOKEN_SYMBOL_TAKEN") {
-		t.Fatalf("expected symbol conflict: %d %s", taken.Code, taken.Body)
+	// Reject only the second insert in this disposable database.
+	exec(`ALTER TABLE project_contracts ADD CONSTRAINT test_reject_insert CHECK (false) NOT VALID`)
+	failed := post(strings.Replace(body, "Ichigo", "another", 1), "attempt-3")
+	exec(`ALTER TABLE project_contracts DROP CONSTRAINT test_reject_insert`)
+	if failed.Code != 500 {
+		t.Fatalf("expected contract insert failure: %d %s", failed.Code, failed.Body)
 	}
 	var projects, contracts int
 	err = pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM projects),
@@ -123,13 +126,13 @@ func TestCreateReplay(t *testing.T) {
 		Path     string
 		Gitea    any
 		Contract struct {
-			Status, Symbol  string
-			ContractAddress *string
+			Status, Name, Symbol string
+			ContractAddress      *string
 		}
 	}
 	if res.Code != 200 || json.Unmarshal(res.Body.Bytes(), &detail) != nil ||
-		detail.Path != "jean/CF-Lab" || detail.Gitea != nil || detail.Contract.Status != "pending" ||
-		detail.Contract.Symbol != "CFLAB" || detail.Contract.ContractAddress != nil {
+		detail.Path != "jean/Ichigo" || detail.Gitea != nil || detail.Contract.Status != "pending" ||
+		detail.Contract.Name != "jean/Ichigo" || detail.Contract.Symbol != "Ichigo@jean" || detail.Contract.ContractAddress != nil {
 		t.Fatalf("unexpected detail: %d %s", res.Code, res.Body)
 	}
 	t.Log("projects=1 contracts=1 status=pending")

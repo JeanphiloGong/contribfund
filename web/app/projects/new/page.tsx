@@ -95,7 +95,6 @@ function Create({ user, owner }: { user: Me["user"]; owner: string }) {
     const draft = {
       name: String(form.get("name")),
       description: String(form.get("description")),
-      tokenSymbol: String(form.get("tokenSymbol")).toUpperCase(),
     };
     sending.current = true;
     lock(true);
@@ -151,20 +150,9 @@ function Create({ user, owner }: { user: Me["user"]; owner: string }) {
             className="w-full rounded-xl border border-input p-3 font-normal"
           />
         </label>
-        <label className="grid gap-2 font-medium">
-          代币符号
-          <Input
-            required
-            name="tokenSymbol"
-            defaultValue={saved?.tokenSymbol}
-            placeholder="CFLAB"
-            maxLength={12}
-            pattern="[a-zA-Z0-9]{2,12}"
-          />
-          <span className="text-sm font-normal text-muted-foreground">
-            2–12 个字母或数字，自动转成大写
-          </span>
-        </label>
+        <p className="break-all text-sm text-muted-foreground">
+          链上名称为 {user.giteaLogin}/仓库名，符号为 仓库名@{user.giteaLogin}。部署后两者公开且固定。
+        </p>
         <p className="rounded-xl bg-muted p-4 text-sm">
           初始合约管理员<code className="mt-1 block break-all">{owner}</code>
         </p>
