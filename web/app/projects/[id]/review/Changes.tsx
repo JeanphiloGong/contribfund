@@ -80,7 +80,14 @@ export function Changes({ base, pr }: { base: string; pr: Pull }) {
         </nav>
         <div className="min-w-0 rounded-2xl border">
           {file.hunks.length ? (
-            <DiffView file={file} />
+            <DiffView
+              key={index}
+              file={file}
+              sha={pr.head.sha}
+              endpoint={pr.state === "open" && !pr.merged && pr.base.ref === pr.base.repo.default_branch
+                ? base + "/pulls/" + pr.number + "/reviews"
+                : undefined}
+            />
           ) : (
             <p className="break-all p-5 text-sm">{file.name} · 无可定位的文本行，请到 Gitea 核对文件</p>
           )}

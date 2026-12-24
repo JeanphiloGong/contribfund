@@ -3,10 +3,18 @@ import { FileDiff } from "@pierre/diffs/react";
 import { useTheme } from "next-themes";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
+import { ReviewForm, type Anchor } from "./ReviewForm";
 
-export function DiffView({ file }: { file: FileDiffMetadata }) {
+export function DiffView({ file, endpoint, sha }: { file: FileDiffMetadata; endpoint?: string; sha: string }) {
   const [style, setStyle] = useState<"unified" | "split">("unified");
+  const [anchor, setAnchor] = useState<Anchor>();
+  const [busy, setBusy] = useState(false);
   const { resolvedTheme } = useTheme();
+
+  function choose(side: Anchor["side"], line: number) {
+    const path = side === "old" ? file.prevName ?? file.name : file.name;
+    setAnchor({ path, side, line });
+  }
 
   return (
     <>
@@ -35,6 +43,9 @@ export function DiffView({ file }: { file: FileDiffMetadata }) {
             overflow: "scroll",
             theme: { light: "github-light-high-contrast", dark: "github-dark-high-contrast" },
             themeType: resolvedTheme === "dark" ? "dark" : "light",
+            onLineClick: endpoint && !busy
+              ? ({ annotationSide, lineNumber }) => choose(annotationSide === "deletions" ? "old" : "new", lineNumber)
+              : undefined,
             onPostRender: (node) => {
               node.shadowRoot?.querySelectorAll<HTMLElement>("code[data-code]").forEach((column) => {
                 column.tabIndex = 0;
@@ -47,6 +58,44 @@ export function DiffView({ file }: { file: FileDiffMetadata }) {
           }}
         />
       </div>
+      {endpoint && (
+        <>
+          <label className="grid gap-2 p-4 text-sm font-medium sm:p-5">
+            定位变更行
+            <span className="font-normal text-muted-foreground">点击代码行或用键盘选择行号。未选行时评审整条 PR。</span>
+            <select
+              disabled={busy}
+              className="h-12 w-full min-w-0 rounded-xl border border-input bg-background px-3 font-normal"
+              value={anchor ? anchor.side + ":" + anchor.line : ""}
+              onChange={(e) => {
+                if (!e.target.value) return setAnchor(undefined);
+                const [side, line] = e.target.value.split(":");
+                choose(side === "old" ? "old" : "new", Number(line));
+              }}
+            >
+              <option value="">选择行号</option>
+              {file.hunks.flatMap((hunk) => [
+                ...Array.from({ length: hunk.deletionCount }, (_, i) => {
+                  const n = hunk.deletionStart + i;
+                  return <option key={"old:" + n} value={"old:" + n}>旧 {n}</option>;
+                }),
+                ...Array.from({ length: hunk.additionCount }, (_, i) => {
+                  const n = hunk.additionStart + i;
+                  return <option key={"new:" + n} value={"new:" + n}>新 {n}</option>;
+                }),
+              ])}
+            </select>
+          </label>
+          <ReviewForm
+            endpoint={endpoint}
+            sha={sha}
+            anchor={anchor}
+            clear={() => setAnchor(undefined)}
+            busy={busy}
+            setBusy={setBusy}
+          />
+        </>
+      )}
     </>
   );
 }
