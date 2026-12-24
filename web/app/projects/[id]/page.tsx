@@ -14,6 +14,7 @@ type Project = {
   gitea: { repositoryId: string } | null;
   contract: {
     status: keyof typeof states;
+    name: string;
     symbol: string;
     deploymentTxHash: string | null;
     contractAddress: Address | null;
@@ -78,18 +79,27 @@ function Detail({ id }: { id: string }) {
       {!error && !project && <p role="status">正在读取项目…</p>}
       {project && contract && (
         <>
-          <p className="mt-5 whitespace-pre-wrap break-words">{project.description}</p>
+          {project.description && (
+            <p className="mt-5 whitespace-pre-wrap break-words">{project.description}</p>
+          )}
           <dl className="my-7 grid grid-cols-[auto_minmax(0,1fr)] gap-4 rounded-2xl border p-5 text-sm">
             <dt>仓库 ID</dt>
-            <dd>{project.gitea?.repositoryId ?? "尚未确认"}</dd>
-            <dt>代币符号</dt>
+            <dd>{project.gitea?.repositoryId ?? (contract.status === "failed" ? "建仓失败" : "等待建仓")}</dd>
+            <dt>合约名称</dt>
+            <dd className="break-all">{contract.name}</dd>
+            <dt>资产符号</dt>
             <dd className="break-all">{contract.symbol}</dd>
             <dt>合约状态</dt>
-            <dd role="status">{states[contract.status]}</dd>
+            <dd role="status" className="font-semibold">
+              {states[contract.status]}
+              {contract.status === "deploying" && "，等待链上确认"}
+            </dd>
             <dt>交易哈希</dt>
             <dd className="break-all font-mono">{contract.deploymentTxHash ?? "尚未签名"}</dd>
             <dt>份额合约</dt>
-            <dd className="break-all font-mono">{contract.contractAddress ?? "尚未确认"}</dd>
+            <dd className="break-all font-mono">
+              {contract.status === "deployed" ? contract.contractAddress : "尚未发布"}
+            </dd>
           </dl>
           {contract.status === "failed" && (
             <p role="alert">自动处理已停止，请保留项目 ID 和交易哈希供核查。</p>

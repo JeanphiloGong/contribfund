@@ -10,6 +10,7 @@ import { api, message, type Me } from "@/app/lib/client";
 export default function NewProject() {
   const [me, setMe] = useState<Me | null>();
   const [error, fail] = useState("");
+  const [checking, setChecking] = useState(true);
   useEffect(() => {
     let seq = 0;
     async function refresh() {
@@ -29,13 +30,25 @@ export default function NewProject() {
           setMe(undefined);
           fail(message(err));
         }
+      } finally {
+        if (seq === n) setChecking(false);
+      }
+    }
+    function visibility() {
+      if (document.hidden) {
+        seq++;
+        setChecking(true);
+      } else {
+        void refresh();
       }
     }
     void refresh();
     window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", visibility);
     return () => {
       seq++;
       window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", visibility);
     };
   }, []);
   return (
@@ -52,7 +65,7 @@ export default function NewProject() {
           {error} <Button onClick={() => location.reload()}>重新加载</Button>
         </div>
       )}
-      {!error && me === undefined && <p role="status">读取账户中…</p>}
+      {checking && !me && <p role="status">读取账户中…</p>}
       {me === null && (
         <Button asChild>
           <a href="/api/v1/auth/gitea/start?returnTo=%2Fprojects%2Fnew">使用 Gitea 登录</a>
@@ -64,11 +77,13 @@ export default function NewProject() {
         </Button>
       )}
       {me?.walletBinding && (
-        <Create
-          key={me.user.userId + me.walletBinding.walletAddress}
-          user={me.user}
-          owner={me.walletBinding.walletAddress}
-        />
+        <div hidden={checking}>
+          <Create
+            key={me.user.userId + me.walletBinding.walletAddress}
+            user={me.user}
+            owner={me.walletBinding.walletAddress}
+          />
+        </div>
       )}
     </section>
   );
@@ -78,6 +93,9 @@ function Create({ user, owner }: { user: Me["user"]; owner: string }) {
   const router = useRouter();
   const storageKey = "contribfund:create:" + user.userId + ":" + owner;
   const [saved] = useState(() => JSON.parse(sessionStorage.getItem(storageKey) ?? "null")?.draft);
+  const [name, setName] = useState<string>(saved?.name ?? "");
+  const [description, setDescription] = useState<string>(saved?.description ?? "");
+  const restored = saved && name === saved.name && description === saved.description;
   const [error, fail] = useState("");
   const [busy, lock] = useState(false);
   const active = useRef(true);
@@ -91,72 +109,85 @@ function Create({ user, owner }: { user: Me["user"]; owner: string }) {
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (sending.current) return;
-    const form = new FormData(e.currentTarget);
-    const draft = {
-      name: String(form.get("name")),
-      description: String(form.get("description")),
-    };
+    const draft = { name, description };
     sending.current = true;
     lock(true);
     fail("");
     try {
-      const current = await api<Me>("/me");
-      if (!active.current) return;
-      if (current.user.userId !== user.userId || current.walletBinding?.walletAddress !== owner) {
-        location.reload();
-        return;
-      }
+      // Keep the attempt even if the identity check loses its connection.
       const payload = { ...draft, chainId: 44005 };
       const request = JSON.stringify(payload);
       const last = JSON.parse(sessionStorage.getItem(storageKey) ?? "null");
       const key = last?.request === request ? last.key : crypto.randomUUID();
       sessionStorage.setItem(storageKey, JSON.stringify({ draft, request, key }));
+      const current = await api<Me>("/me");
+      if (!active.current) return;
+      if (
+        current.user.userId !== user.userId ||
+        current.user.giteaLogin !== user.giteaLogin ||
+        current.walletBinding?.walletAddress !== owner
+      ) {
+        location.reload();
+        return;
+      }
       const { projectId } = await api<{ projectId: string }>("/projects", payload, {
         "Idempotency-Key": key,
       });
       sessionStorage.removeItem(storageKey);
       if (active.current) router.push("/projects/" + projectId);
     } catch (err) {
-      fail(message(err));
+      if (!active.current) return;
+      fail(err instanceof TypeError
+        ? "连接中断，已保留输入。请保持内容不变重试，以核对登记结果。"
+        : message(err));
       lock(false);
     } finally {
       sending.current = false;
     }
   }
   return (
-    <form onSubmit={submit}>
+    <form onSubmit={submit} onChange={() => fail("")}>
       <fieldset disabled={busy} className="grid min-w-0 gap-6">
         <label className="grid gap-2 font-medium">
           项目名称
           <Input
             required
             name="name"
-            defaultValue={saved?.name}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
             placeholder="CF-Lab"
             maxLength={64}
             pattern="[A-Za-z0-9]+(-[A-Za-z0-9]+)*"
           />
           <span className="break-words text-sm font-normal text-muted-foreground">
-            仓库所有者 {user.giteaLogin} · 名称支持字母、数字和单个连接符
+            字母或数字之间可用单个连字符，最多 64 个字符。
           </span>
         </label>
         <label className="grid gap-2 font-medium">
           项目简介（可选）
           <textarea
             name="description"
-            defaultValue={saved?.description}
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
             rows={3}
             maxLength={2000}
-            className="w-full rounded-xl border border-input p-3 font-normal"
+            className="w-full rounded-xl border border-input bg-transparent p-3 font-normal"
           />
         </label>
-        <p className="break-all text-sm text-muted-foreground">
-          链上名称为 {user.giteaLogin}/仓库名，符号为 仓库名@{user.giteaLogin}。部署后两者公开且固定。
-        </p>
-        <p className="rounded-xl bg-muted p-4 text-sm">
-          初始合约管理员<code className="mt-1 block break-all">{owner}</code>
-        </p>
-        {saved && <p role="status">已恢复上次提交。保留原内容重试可找回同一项目。</p>}
+        <div className="rounded-2xl bg-muted p-4 text-sm sm:p-5">
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-3">
+            <dt className="text-muted-foreground">合约名称</dt>
+            <dd className="break-all text-right font-medium">{user.giteaLogin}/{name || "仓库名"}</dd>
+            <dt className="text-muted-foreground">资产符号</dt>
+            <dd className="break-all text-right font-medium">{name || "仓库名"}@{user.giteaLogin}</dd>
+            <dt className="text-muted-foreground">初始管理员</dt>
+            <dd className="col-span-2 -mt-2 break-all font-mono text-xs sm:col-span-1 sm:mt-0 sm:text-right sm:text-sm">{owner}</dd>
+          </dl>
+          <p className="mt-4 border-t pt-3 text-muted-foreground">合约名称和资产符号在部署后公开且固定。</p>
+        </div>
+        {restored && !error && (
+          <p role="status">已恢复上次输入。保持内容不变重试，可找回已登记的项目。</p>
+        )}
         {error && (
           <p role="alert" className="text-destructive">
             {error}
