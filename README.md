@@ -56,6 +56,29 @@ Database tests skip without their dedicated connection strings. Use three separa
 
 For the local API, apply all three migrations in order to a separate database and set `DATABASE_URL`, the Gitea OAuth settings in `cmd/api/main.go` and `WEB_ORIGIN` (scheme, host and optional port, no trailing slash). Run `go run ./cmd/api` behind a same-origin HTTPS endpoint for the secure session cookie.
 
+### Cancel a reward before requesting a merge
+
+Run `backend/scripts/test-cancel-reward.sh` from the repository root as a non-root user. It starts disposable PostgreSQL and Anvil instances, runs migrations 000002–000006 and checks cancellation and re-review. It requires Bash, jq, PostgreSQL server tools, Foundry and the local Solidity dependencies.
+
+For a manual exercise, use `backend/scripts/cancel-reward.sh` with exported `LAB_DB`, `DECISION_ID` and the original `HEAD_SHA`. Only proceed when the review is obsolete, no merge request has been sent and the reservation signer has stopped. A pending CI check or an unknown outcome keeps the decision open.
+
+- Use `unsigned --never-signed` only after the signer confirms no transaction was signed. A missing hash alone proves nothing.
+- For a failed reservation, set `ETH_RPC_URL` to the isolated chain 44005 and use `reverted`. It requires a final failed receipt and an empty reservation.
+- For a locked reward, use the same local chain and run `begin`. Only after it returns `cancelling`, use its TOKEN and LOCK values to sign the cancellation with the contract owner's local keystore. Keep a fresh private directory for this decision.
+
+```bash
+set -euo pipefail
+umask 077
+LAB_DIR=$(mktemp -d)
+export LAB_DIR
+cast mktx "$TOKEN" 'cancelReward(bytes32)' "$LOCK" --account "$LAB_ACCOUNT" > "$LAB_DIR/cancel"
+hash=$(backend/scripts/cancel-reward.sh record)
+test "$(cast keccak "$(cat "$LAB_DIR/cancel")")" = "$hash"
+cast publish --async "$(cat "$LAB_DIR/cancel")"
+```
+
+After finality, run `backend/scripts/cancel-reward.sh confirm`. If the outcome is unknown, track the stored hash and keep the signed bytes. A reverted cancellation stays in `cancelling` for manual review. Once `cancelled`, retain the old record and use a new decision ID for the newly reviewed commit.
+
 ## Planned architecture
 
 ```text
