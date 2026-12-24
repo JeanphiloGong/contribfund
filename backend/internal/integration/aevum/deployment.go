@@ -48,8 +48,21 @@ func New(ctx context.Context, rpcURL, artifactPath, deploymentKey string, settle
 	if err != nil {
 		return nil, err
 	}
+	if args := contractABI.Constructor.Inputs; len(args) != 4 || args[0].Type.String() != "string" || args[1].Type.String() != "string" || args[2].Type.String() != "address" || args[3].Type.String() != "address" {
+		return nil, errors.New("expected project name, symbol, asset and owner")
+	}
+	for _, method := range []string{
+		"treasury", "configure", "issueFounders", "reserveReward", "releaseReward", "cancelReward",
+		"reservations", "lockedRewards", "remainingRewards", "remainingFounder", "remainingFunding", "unallocated",
+		"contributionIssued", "maxSupply", "initialized", "founder", "cumulativeIssued", "balanceOf",
+		"name", "symbol", "owner", "settlementToken", "totalSupply",
+	} {
+		if _, ok := contractABI.Methods[method]; !ok {
+			return nil, fmt.Errorf("missing %s", method)
+		}
+	}
 	if len(artifact.Bytecode.Object) == 0 {
-		return nil, errors.New("ContribShare bytecode is empty")
+		return nil, errors.New("Corporate bytecode is empty")
 	}
 	key, err := crypto.HexToECDSA(strings.TrimPrefix(deploymentKey, "0x"))
 	if err != nil {
@@ -127,6 +140,7 @@ func (c *Client) CheckDeployment(ctx context.Context, tx *types.Transaction, rec
 	}{
 		{"name", name}, {"symbol", symbol}, {"owner", owner.Hex()},
 		{"settlementToken", c.Settlement.Hex()}, {"totalSupply", "0"},
+		{"maxSupply", "0"}, {"initialized", "false"},
 	} {
 		value, err := c.Read(ctx, receipt.ContractAddress, receipt.BlockNumber, expected.method)
 		if err != nil {
@@ -135,6 +149,40 @@ func (c *Client) CheckDeployment(ctx context.Context, tx *types.Transaction, rec
 		if fmt.Sprint(value) != expected.value {
 			return fmt.Errorf("%s mismatch", expected.method)
 		}
+	}
+	value, err := c.Read(ctx, receipt.ContractAddress, receipt.BlockNumber, "treasury")
+	if err != nil {
+		return err
+	}
+	treasury, ok := value.(common.Address)
+	if !ok || treasury == (common.Address{}) || treasury == receipt.ContractAddress || treasury == c.Settlement {
+		return errors.New("invalid treasury address")
+	}
+	code, err = c.RPC.CodeAt(ctx, treasury, receipt.BlockNumber)
+	if err != nil {
+		return err
+	}
+	if len(code) == 0 {
+		return errors.New("missing treasury code")
+	}
+	for method, want := range map[string]common.Address{
+		"share()": receipt.ContractAddress, "asset()": c.Settlement, "owner()": owner,
+	} {
+		data := crypto.Keccak256([]byte(method))[:4]
+		got, err := c.RPC.CallContract(ctx, ethereum.CallMsg{To: &treasury, Data: data}, receipt.BlockNumber)
+		if err != nil {
+			return fmt.Errorf("treasury %s: %w", method, err)
+		}
+		if len(got) != 32 || common.BytesToHash(got) != common.BytesToHash(want.Bytes()) {
+			return fmt.Errorf("treasury %s mismatch", method)
+		}
+	}
+	block, err := c.RPC.HeaderByNumber(ctx, receipt.BlockNumber)
+	if err != nil {
+		return err
+	}
+	if block.Hash() != receipt.BlockHash {
+		return errors.New("deployment block changed during verification")
 	}
 	return nil
 }
