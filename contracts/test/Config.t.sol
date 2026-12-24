@@ -3,18 +3,17 @@ pragma solidity 0.8.24;
 
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {LifecycleTest} from "./Lifecycle.t.sol";
-import {ContribShare} from "../src/ContribShare.sol";
+import {Corporate} from "../src/templates/corporate/Corporate.sol";
 
 contract ConfigTest is LifecycleTest {
     function testDefaultPlan() public {
-        ContribShare.Plan memory p = ContribShare.Plan(
-            10_000_000e6, alice, 3_000_000e6, 1_000_000e6, 1_000_000e6, 5_000_000e6
-        );
+        Corporate.Plan memory p =
+            Corporate.Plan(10_000_000e6, alice, 3_000_000e6, 1_000_000e6, 1_000_000e6, 5_000_000e6);
         s.validatePlan(p);
         assertEq(s.maxSupply(), 0);
 
         vm.expectEmit(true, false, false, true, address(s));
-        emit ContribShare.Configured(alice, p.cap);
+        emit Corporate.Configured(alice, p.cap);
         s.configure(p);
 
         assertEq(s.maxSupply(), p.cap);
@@ -29,14 +28,14 @@ contract ConfigTest is LifecycleTest {
     }
 
     function testOnlyOwnerCanConfigureOnce() public {
-        ContribShare.Plan memory p = ContribShare.Plan(1000e6, alice, 300e6, 400e6, 200e6, 100e6);
+        Corporate.Plan memory p = Corporate.Plan(1000e6, alice, 300e6, 400e6, 200e6, 100e6);
         vm.prank(bob);
         vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, bob));
         s.configure(p);
 
         s.configure(p);
         p.founder = bob;
-        vm.expectRevert(ContribShare.InvalidInput.selector);
+        vm.expectRevert(Corporate.InvalidInput.selector);
         s.configure(p);
         assertEq(s.founder(), alice);
         assertEq(s.maxSupply(), 1000e6);
@@ -48,8 +47,8 @@ contract ConfigTest is LifecycleTest {
     }
 
     function testRejectedPlanCanBeCorrected() public {
-        ContribShare.Plan memory p = ContribShare.Plan(1000e6, alice, 300e6, 400e6, 200e6, 99e6);
-        vm.expectRevert(ContribShare.InvalidInput.selector);
+        Corporate.Plan memory p = Corporate.Plan(1000e6, alice, 300e6, 400e6, 200e6, 99e6);
+        vm.expectRevert(Corporate.InvalidInput.selector);
         s.configure(p);
         assertEq(s.maxSupply(), 0);
         assertEq(s.founder(), address(0));
