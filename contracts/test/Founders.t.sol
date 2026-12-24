@@ -4,14 +4,14 @@ pragma solidity 0.8.24;
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {LifecycleTest} from "./Lifecycle.t.sol";
-import {ContribShare} from "../src/ContribShare.sol";
+import {Corporate} from "../src/templates/corporate/Corporate.sol";
 
 contract FoundersTest is LifecycleTest {
     function testFounders() public {
-        vm.expectRevert(ContribShare.InvalidInput.selector);
+        vm.expectRevert(Corporate.InvalidInput.selector);
         s.issueFounders();
 
-        s.configure(ContribShare.Plan(1000e6, alice, 300e6, 400e6, 200e6, 100e6));
+        s.configure(Corporate.Plan(1000e6, alice, 300e6, 400e6, 200e6, 100e6));
         vm.prank(alice);
         vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, alice));
         s.issueFounders();
@@ -29,7 +29,7 @@ contract FoundersTest is LifecycleTest {
         assertEq(s.unallocated(), 100e6);
         assertEq(u.balanceOf(address(t)), 0);
 
-        vm.expectRevert(ContribShare.InvalidInput.selector);
+        vm.expectRevert(Corporate.InvalidInput.selector);
         s.issueFounders();
         assertEq(s.balanceOf(alice), 300e6);
         assertEq(s.totalSupply(), 300e6);
@@ -38,9 +38,7 @@ contract FoundersTest is LifecycleTest {
 
     function testDefaultPlanKeepsFounderAfterHandover() public {
         s.configure(
-            ContribShare.Plan(
-                10_000_000e6, alice, 3_000_000e6, 1_000_000e6, 1_000_000e6, 5_000_000e6
-            )
+            Corporate.Plan(10_000_000e6, alice, 3_000_000e6, 1_000_000e6, 1_000_000e6, 5_000_000e6)
         );
         s.transferOwnership(bob);
         vm.prank(bob);

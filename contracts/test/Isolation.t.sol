@@ -3,13 +3,13 @@ pragma solidity 0.8.24;
 
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {LifecycleTest} from "./Lifecycle.t.sol";
-import {ContribShare} from "../src/ContribShare.sol";
-import {ProjectTreasury} from "../src/ProjectTreasury.sol";
+import {Corporate} from "../src/templates/corporate/Corporate.sol";
+import {CorporateTreasury} from "../src/templates/corporate/CorporateTreasury.sol";
 
 contract IsolationTest is LifecycleTest {
     function testIsolation() public {
-        ContribShare other = new ContribShare("jean/B", "BBB", address(u), alice);
-        ProjectTreasury otherT = other.treasury();
+        Corporate other = new Corporate("jean/B", "BBB", address(u), alice);
+        CorporateTreasury otherT = other.treasury();
         assertNotEq(address(otherT), address(t));
         assertEq(address(otherT.share()), address(other));
         assertEq(address(otherT.asset()), address(t.asset()));
