@@ -1,13 +1,11 @@
 import { parsePatchFiles, type FileDiffMetadata } from "@pierre/diffs";
-import { FileDiff } from "@pierre/diffs/react";
-import { useTheme } from "next-themes";
 import { useEffect, useState } from "react";
 import { api, message } from "@/app/lib/client";
 import { Button } from "@/components/ui/button";
+import { DiffView } from "./DiffView";
 import type { Pull } from "./page";
 
 export function Changes({ base, pr }: { base: string; pr: Pull }) {
-  const { resolvedTheme } = useTheme();
   const [files, setFiles] = useState<FileDiffMetadata[]>();
   const [index, select] = useState(0);
   const [error, fail] = useState("");
@@ -82,29 +80,7 @@ export function Changes({ base, pr }: { base: string; pr: Pull }) {
         </nav>
         <div className="min-w-0 rounded-2xl border">
           {file.hunks.length ? (
-            <div role="region" aria-label="代码差异" className="min-w-0 overflow-x-auto">
-              <FileDiff
-                fileDiff={file}
-                options={{
-                  disableFileHeader: true,
-                  diffStyle: "unified",
-                  disableLineNumbers: true,
-                  diffIndicators: "classic",
-                  overflow: "scroll",
-                  theme: { light: "github-light-high-contrast", dark: "github-dark-high-contrast" },
-                  themeType: resolvedTheme === "dark" ? "dark" : "light",
-                  onPostRender: (node) => {
-                    node.shadowRoot?.querySelectorAll<HTMLElement>("code[data-code]").forEach((column) => {
-                      column.tabIndex = 0;
-                    });
-                  },
-                  unsafeCSS: `
-                    code[data-code]:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
-                    [data-diff-span], [data-diff-span] span { color: var(--foreground) !important; }
-                  `,
-                }}
-              />
-            </div>
+            <DiffView file={file} />
           ) : (
             <p className="break-all p-5 text-sm">{file.name} · 无可定位的文本行，请到 Gitea 核对文件</p>
           )}
