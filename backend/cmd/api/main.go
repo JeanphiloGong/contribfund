@@ -124,6 +124,7 @@ func run() error {
 	routes.With(optional).Get("/api/v1/projects/{project_id}/repository", projects.Repository)
 	routes.With(required).Post("/api/v1/projects/{project_id}/pulls", projects.OpenPull)
 	routes.With(required).Post("/api/v1/projects/{project_id}/pulls/{pr}/reviews", projects.ReviewPull)
+	routes.With(required).Get("/api/v1/projects/{project_id}/pulls/{pr}/merge-check", projects.MergeCheck)
 	workerCtx, stopWorker := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	done := make(chan struct{})
 	go func() {

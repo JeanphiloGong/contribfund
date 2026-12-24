@@ -21,3 +21,12 @@ async function review() {
   }
   return { headSha: after.head.sha, author: after.user.login, diff };
 }
+
+// Call with the number and SHA from the review, even if the PR has since changed.
+async function checkMerge(number, headSha) {
+  const url = projectPath + "/pulls/" + number + "/merge-check?" + new URLSearchParams({ headSha });
+  const response = await fetch(url, { cache: "no-store" });
+  const result = await response.json();
+  if (!response.ok) throw Error(result.error.code);
+  return result;
+}

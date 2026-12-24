@@ -60,3 +60,20 @@ test("stops at the first failed read", async () => {
     assert.equal(requests.length, step + 1);
   }
 });
+
+test("checks the reviewed SHA without caching and surfaces a stale review", async () => {
+  const check = runInNewContext(script + "\ncheckMerge", {
+    projectPath: "/api/v1/projects/p",
+    URLSearchParams,
+    async fetch(url, options) {
+      assert.equal(options.cache, "no-store");
+      if (url === "/api/v1/projects/p/pulls/17/merge-check?headSha=abc") {
+        return { ok: true, json: async () => ({ ready: false }) };
+      }
+      assert.equal(url, "/api/v1/projects/p/pulls/17/merge-check?headSha=old");
+      return { ok: false, json: async () => ({ error: { code: "REVIEW_STALE" } }) };
+    },
+  });
+  assert.equal((await check(17, "abc")).ready, false);
+  await assert.rejects(check(17, "old"), /REVIEW_STALE/);
+});
