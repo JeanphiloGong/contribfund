@@ -40,7 +40,7 @@ type worker struct {
 type award struct {
 	id                                   uuid.UUID
 	status, repoOwner, name, head, merge string
-	reserveHash                          string
+	reserveHash, template                string
 	repo, pr, author                     int64
 	token, to                            common.Address
 	amount                               *big.Int
@@ -132,7 +132,7 @@ func (w *worker) step(ctx context.Context, id uuid.UUID) error {
 		SELECT d.status,p.gitea_owner,p.name,p.gitea_repository_id,d.pr_number,
 		       d.recipient_id,d.head_sha,c.contract_address,coalesce(d.recipient,''),
 		       d.amount::text,coalesce(d.reserve_tx_hash,''),coalesce(f.merge_sha,''),f.merge_key,
-		       coalesce(t.tx_hash,''),t.signed_transaction
+		       coalesce(t.tx_hash,''),t.signed_transaction,'corporate'::text
 		FROM reward_decisions d JOIN projects p USING(project_id)
 		JOIN project_contracts c USING(project_id)
 		LEFT JOIN contributions f USING(project_id,decision_id)
@@ -140,7 +140,7 @@ func (w *worker) step(ctx context.Context, id uuid.UUID) error {
 		WHERE d.decision_id=$1 AND c.status='deployed' AND c.chain_id=44005
 		  AND d.status IN ('merging','merged','retry','submitted')`, id).Scan(
 		&a.status, &a.repoOwner, &a.name, &a.repo, &a.pr, &a.author, &a.head, &token, &to,
-		&units, &a.reserveHash, &a.merge, &key, &hash, &raw)
+		&units, &a.reserveHash, &a.merge, &key, &hash, &raw, &a.template)
 	if err != nil {
 		return err
 	}

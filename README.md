@@ -99,7 +99,7 @@ Replaying the same evidence succeeds without output. A different decision claimi
 
 For the concurrency test, point `CONTRIBUTION_TEST_DATABASE_URL` at a fresh local `cf_contribution_test` database over a Unix socket with migrations 000002–000007 applied. Run `go test -race -count=1 ./cmd/merge-key -run '^TestRegisterContribution$'` from `backend/`. The test uses a simulated Gitea server and two PostgreSQL sessions competing to register the same PR.
 
-### Sign and broadcast a reward
+### Sign, broadcast and settle a reward
 
 Run `backend/scripts/test-reward-worker.sh` from the repository root for a disposable exercise with PostgreSQL, Anvil, and a simulated Gitea server. It needs Go, Python 3, jq, Foundry, local Solidity dependencies, and PostgreSQL server tools.
 
@@ -127,7 +127,11 @@ while go run ./cmd/reward-worker; do
 done
 ```
 
-A receipt log reports the observed status. Both database records stay `submitted` until final settlement is implemented. Use one dedicated executor per database. Any `submitted` attempt blocks further signing across restarts to avoid reusing its nonce. A decision may be signed a second time only after its first attempt is recorded as `reverted` and the decision enters `retry`.
+Use one dedicated executor per database. A `submitted` attempt blocks further signing across restarts to avoid reusing its nonce. After broadcasting on local Anvil, run `cast rpc anvil_mine 0x80` and run the worker again. It waits for the node's finalized height to cover the receipt and checks the canonical block hash before and after reading the reservation and contribution key at that height.
+
+For this Corporate-only database, settlement requires matching `Awarded` and mint `Transfer` events from the original transaction, a released lock and a used contribution key. The worker records the block hash and marks both the attempt and decision `confirmed` in one transaction. The integration test also checks the recipient balance, supply and remaining rewards at the receipt block.
+
+An explicit finalized revert with the original lock still active and the key unused marks the attempt `reverted` and the decision `retry`. Only one additional signature is allowed. A second revert requires manual review. Missing receipts, conflicting evidence and block changes leave both records `submitted`.
 
 ### Inspect a reward receipt
 
@@ -135,7 +139,7 @@ From the repository root, set `LAB_DB`, `ETH_RPC_URL` and `DECISION_ID` to the i
 
 The check supports the registered Corporate contracts in this exercise. It requires an `Awarded` event for the decision and contribution key and a `Transfer` from the zero address. Both must come from the project contract in the same transaction and block and match the original recipient and amount.
 
-Exit code 0 reports matching events and the observed block. Code 2 means no receipt yet and code 3 means a revert was observed. Treat other errors as unresolved. The command never changes either database record. Finality and settlement require a separate check.
+Exit code 0 reports matching events and the observed block. Code 2 means no receipt yet and code 3 means a revert was observed. Treat other errors as unresolved. The command never changes either database record. The worker handles finality and settlement.
 
 ## Planned architecture
 

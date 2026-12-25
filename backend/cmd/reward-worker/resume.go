@@ -31,13 +31,12 @@ func (w *worker) resume(ctx context.Context, a award, hash string, raw []byte) e
 	}
 
 	// A binding or grant change cannot undo a transaction the node already has.
-	receipt, err := w.chain.TransactionReceipt(ctx, tx.Hash())
-	if err == nil {
-		log.Printf("%s receipt status %d", hash, receipt.Status)
-		return nil
-	}
-	if !errors.Is(err, ethereum.NotFound) {
+	var receipt *rewardReceipt
+	if err := w.chain.Client().CallContext(ctx, &receipt, "eth_getTransactionReceipt", tx.Hash()); err != nil {
 		return err
+	}
+	if receipt != nil {
+		return w.confirm(ctx, a, tx.Hash(), receipt)
 	}
 	_, _, err = w.chain.TransactionByHash(ctx, tx.Hash())
 	if err == nil {

@@ -86,12 +86,27 @@ from pathlib import Path
 class Fixture(BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"]))
-        method = json.loads(body)["method"]
+        rpc = json.loads(body)
+        method = rpc["method"]
         if self.path == "/lookup-error" and method == "eth_getTransactionByHash":
             return self.send_error(503)
         request = Request(os.environ["ETH_RPC_URL"], body, {"Content-Type": "application/json"})
         with urlopen(request) as response:
             result = response.read()
+        if self.path == "/block-changed" and method == "eth_getBlockByNumber" and rpc["params"][0].startswith("0x"):
+            if getattr(self.server, "read_block", False):
+                reply = json.loads(result)
+                reply["result"]["extraData"] = "0x1234"
+                result = json.dumps(reply).encode()
+            self.server.read_block = True
+        if method == "eth_call" and self.path in ("/state-mismatch", "/lock-mismatch"):
+            reply = json.loads(result)
+            data = reply["result"]
+            if self.path == "/state-mismatch" and len(data) == 66:
+                reply["result"] = f"0x{1 - int(data, 16):064x}"
+            if self.path == "/lock-mismatch" and len(data) == 194:
+                reply["result"] = data[:-64] + "0" * 63 + "3"  # Cancelled
+            result = json.dumps(reply).encode()
         if method == "eth_getTransactionReceipt" and self.path.startswith("/receipt-"):
             reply = json.loads(result)
             receipt = reply["result"]
@@ -99,6 +114,12 @@ class Fixture(BaseHTTPRequestHandler):
             transfer = next(log for log in receipt["logs"] if len(log["topics"]) == 3)
             if self.path == "/receipt-other-contract":
                 receipt["to"] = receipt["from"]
+            elif self.path == "/receipt-bad-hash":
+                receipt["transactionHash"] = "0x" + "00" * 32
+            elif self.path == "/receipt-orphan":
+                receipt["blockHash"] = "0x" + "00" * 32
+            elif self.path == "/receipt-missing-status":
+                del receipt["status"]
             elif self.path == "/receipt-wrong-key":
                 awarded["topics"][2] = "0x" + "00" * 32
             elif self.path == "/receipt-wrong-recipient":
@@ -216,8 +237,8 @@ echo "Failed status update rolled back the signed attempt"
 
 "$LAB_DIR/worker" > "$LAB_DIR/round" 2>&1
 stored_sql="SELECT tx_hash,'0x'||encode(signed_transaction,'hex') FROM reward_attempts
-    JOIN reward_decisions USING(decision_id) WHERE decision_id='$decision'
-    AND reward_attempts.status='submitted' AND reward_decisions.status='submitted'"
+    JOIN reward_decisions USING(decision_id) WHERE reward_attempts.status='submitted'
+    AND reward_decisions.status='submitted' AND block_hash IS NULL"
 IFS='|' read -r tx_hash raw <<< "$(lab_sql -c "$stored_sql")"
 grep -Fq "$decision stored $tx_hash" "$LAB_DIR/round" || { cat "$LAB_DIR/round"; exit 1; }
 [[ $(cast keccak "$raw") == "$tx_hash" ]]
@@ -241,7 +262,7 @@ check_resume() {
     "$LAB_DIR/worker" > "$LAB_DIR/round" 2>&1 || { cat "$LAB_DIR/round"; exit 1; }
     grep -Fq "$1" "$LAB_DIR/round" || { cat "$LAB_DIR/round"; exit 1; }
     [[ $(lab_sql -c "SELECT status FROM reward_decisions WHERE decision_id='$second'") == merged ]]
-    [[ $(lab_sql -c 'SELECT count(*) FROM reward_attempts') == 1 ]]
+    [[ $(lab_sql -c 'SELECT count(*) FROM reward_attempts WHERE block_hash IS NULL') == 1 ]]
     [[ $(lab_sql -c "$stored_sql") == "$tx_hash|$raw" ]]
     echo "PR 18: $1"
 }
@@ -282,7 +303,6 @@ check_receipt() {
 }
 
 # Lose the response after Anvil accepts the bytes. Restart while mining is paused.
-snapshot=$(cast rpc evm_snapshot | jq -r .)
 cast rpc evm_setAutomine false >/dev/null
 ETH_RPC_URL="$GITEA/lost-response" check_resume "broadcast unconfirmed, check original hash $tx_hash"
 cast rpc eth_getTransactionByHash "$tx_hash" | jq -e --arg hash "$tx_hash" '
@@ -298,47 +318,79 @@ check_resume "broadcast $tx_hash"
 lab_sql -c "UPDATE wallet_bindings SET revoked_at=now()"
 check_resume "$tx_hash already known"
 cast rpc evm_setAutomine true >/dev/null
-cast rpc anvil_mine 0x80 >/dev/null
-check_resume "$tx_hash receipt status 1"
+cast rpc anvil_mine 0x1 >/dev/null
+check_resume "$tx_hash awaiting finality"
 check_receipt 0 "$tx_hash Awarded and Transfer match"
+cast rpc anvil_mine 0x80 >/dev/null
 ETH_RPC_URL="$GITEA/receipt-other-contract" check_receipt 1 "receipt mismatch"
+for fault in other-contract bad-hash missing-status; do
+    ETH_RPC_URL="$GITEA/receipt-$fault" check_resume "paused: receipt mismatch"
+done
 for fault in wrong-key wrong-recipient; do
     ETH_RPC_URL="$GITEA/receipt-$fault" check_receipt 1 "Awarded mismatch"
+    ETH_RPC_URL="$GITEA/receipt-$fault" check_resume "paused: missing delivery evidence"
 done
 for fault in other-tx wrong-source wrong-amount; do
     ETH_RPC_URL="$GITEA/receipt-$fault" check_receipt 1 "Transfer mismatch"
+    ETH_RPC_URL="$GITEA/receipt-$fault" check_resume "paused: missing delivery evidence"
 done
-check_resume "$tx_hash receipt status 1"
+ETH_RPC_URL="$GITEA/receipt-orphan" check_resume "paused: noncanonical receipt"
+ETH_RPC_URL="$GITEA/block-changed" check_resume "paused: receipt block changed"
+ETH_RPC_URL="$GITEA/lock-mismatch" check_resume "paused: unexpected reward lock"
+ETH_RPC_URL="$GITEA/state-mismatch" check_resume "paused: unexpected contribution key state"
+
+# A failed decision write must roll back the attempt status and block hash.
+lab_sql -c "ALTER TABLE reward_decisions ADD CONSTRAINT fail_confirmation CHECK (status <> 'confirmed')"
+check_resume "fail_confirmation"
+lab_sql -c "ALTER TABLE reward_decisions DROP CONSTRAINT fail_confirmation"
+
+# Reconcile the payout at the receipt height even after a later transfer changes the balance.
+block_hash=$(cast receipt "$tx_hash" blockHash)
+height=$(cast receipt "$tx_hash" blockNumber)
+send_to_token 'transfer(address,uint256)' "$author" 1 >/dev/null
+[[ $(cast block "$height" --field hash) == "$block_hash" ]]
+[[ $(cast call --block "$height" "$token" 'balanceOf(address)(uint256)' "$author" | cut -d' ' -f1) == 50000000 ]]
+[[ $(cast call --block "$height" "$token" 'totalSupply()(uint256)' | cut -d' ' -f1) == 350000000 ]]
+[[ $(cast call --block "$height" "$token" 'remainingRewards()(uint256)' | cut -d' ' -f1) == 350000000 ]]
+[[ $(cast block "$height" --field hash) == "$block_hash" ]]
+settlement="SELECT d.status,t.status,t.block_hash FROM reward_attempts t JOIN reward_decisions d USING(decision_id)"
+for _ in 1 2; do
+    "$LAB_DIR/worker" > "$LAB_DIR/round" 2>&1
+    [[ $(lab_sql -c "$settlement WHERE tx_hash='$tx_hash'") == "confirmed|confirmed|$block_hash" ]] || { cat "$LAB_DIR/round"; exit 1; }
+done
 [[ $(cast nonce "$executor") == 1 ]]
-[[ $(cast call "$token" 'balanceOf(address)(uint256)' "$author" | cut -d' ' -f1) == 50000000 ]]
-echo "One payout observed across restarts, both database records remain submitted"
+[[ $(lab_sql -c 'SELECT count(*) FROM reward_attempts') == 1 ]]
+echo "Final payout confirmed exactly once despite a later wallet revocation"
+
+# The next PR can now use the executor. Revoke its grant while the signed payout is in flight.
 lab_sql -c "UPDATE wallet_bindings SET revoked_at=NULL"
-cast rpc evm_revert "$snapshot" | jq -e '. == true' >/dev/null
-
-# Replay the original bytes on the snapshot with permission revoked in flight.
-send_to_token 'setRewardExecutor(address)' "$(cast address-zero)" >/dev/null
-cast publish --async "$raw" >/dev/null
-cast rpc anvil_mine 0x80 >/dev/null
-check_resume "$tx_hash receipt status 0"
-check_receipt 3 "$tx_hash revert observed"
-[[ $(cast call "$token" 'balanceOf(address)(uint256)' "$author") == 0 ]]
-send_to_token 'setRewardExecutor(address)' "$executor" >/dev/null
-cast rpc anvil_mine 0x80 >/dev/null
-
-# Simulate the receipt processor recording the revert and authorizing one retry.
-lab_sql -c "UPDATE reward_attempts SET status='reverted';
-    UPDATE reward_decisions SET status='retry' WHERE decision_id='$decision'"
 "$LAB_DIR/worker" > "$LAB_DIR/round" 2>&1
-grep -Fq "$decision stored " "$LAB_DIR/round" || { cat "$LAB_DIR/round"; exit 1; }
-[[ $(lab_sql -c "SELECT count(*) FROM reward_attempts WHERE decision_id='$decision'") == 2 ]]
-IFS='|' read -r tx_hash raw <<< "$(lab_sql -c "$stored_sql")"
-check_receipt 2 "$tx_hash no receipt"
-lab_sql -c "UPDATE reward_attempts SET status='reverted';
-    UPDATE reward_decisions SET status='retry' WHERE decision_id='$decision'"
-cast rpc anvil_setNonce "$executor" 0x2 >/dev/null
-"$LAB_DIR/worker" > "$LAB_DIR/round" 2>&1
-grep -Fq "$decision paused: decision, binding or attempt history changed" "$LAB_DIR/round"
-grep -Fq "$second stored " "$LAB_DIR/round"
-[[ $(lab_sql -c "SELECT count(*) FROM reward_attempts WHERE decision_id='$decision'") == 2 ]]
-[[ $(cast nonce "$executor") == 2 ]]
-echo "Only one retry allowed, next eligible PR can proceed"
+grep -Fq "$second stored " "$LAB_DIR/round" || { cat "$LAB_DIR/round"; exit 1; }
+decision=$second
+for attempt in 1 2; do
+    IFS='|' read -r tx_hash raw <<< "$(lab_sql -c "$stored_sql")"
+    [[ $(lab_sql -c "SELECT count(*) FROM reward_attempts WHERE decision_id='$second'") == "$attempt" ]]
+    check_receipt 2 "$tx_hash no receipt"
+    send_to_token 'setRewardExecutor(address)' "$(cast address-zero)" >/dev/null
+    cast publish --async "$raw" >/dev/null
+    cast rpc anvil_mine 0x1 >/dev/null
+    check_receipt 3 "$tx_hash revert observed"
+    "$LAB_DIR/worker" > "$LAB_DIR/round" 2>&1
+    [[ $(lab_sql -c "$settlement WHERE tx_hash='$tx_hash'") == "submitted|submitted|" ]]
+    cast rpc anvil_mine 0x80 >/dev/null
+    ETH_RPC_URL="$GITEA/lock-mismatch" "$LAB_DIR/worker" > "$LAB_DIR/round" 2>&1
+    grep -Fq 'unexpected reward lock' "$LAB_DIR/round"
+    ETH_RPC_URL="$GITEA/state-mismatch" "$LAB_DIR/worker" > "$LAB_DIR/round" 2>&1
+    grep -Fq 'unexpected contribution key state' "$LAB_DIR/round"
+    [[ $(lab_sql -c "$settlement WHERE tx_hash='$tx_hash'") == "submitted|submitted|" ]]
+    block_hash=$(cast receipt "$tx_hash" blockHash)
+    "$LAB_DIR/worker" > "$LAB_DIR/round" 2>&1
+    [[ $(lab_sql -c "$settlement WHERE tx_hash='$tx_hash'") == "retry|reverted|$block_hash" ]] || { cat "$LAB_DIR/round"; exit 1; }
+    send_to_token 'setRewardExecutor(address)' "$executor" >/dev/null
+    cast rpc anvil_mine 0x80 >/dev/null
+    "$LAB_DIR/worker" > "$LAB_DIR/round" 2>&1
+done
+grep -Fq "$second paused: decision, binding or attempt history changed" "$LAB_DIR/round"
+[[ $(lab_sql -c "SELECT count(*) FROM reward_attempts WHERE decision_id='$second'") == 2 ]]
+[[ $(cast nonce "$executor") == 3 ]]
+echo "Final reverts preserved both hashes and allowed only one retry"
