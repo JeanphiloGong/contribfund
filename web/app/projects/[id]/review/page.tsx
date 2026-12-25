@@ -6,7 +6,7 @@ import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { api, message } from "@/app/lib/client";
 import { Button } from "@/components/ui/button";
-import { Changes } from "./Changes";
+import { Recovery } from "./Recovery";
 
 type Project = { path: string; gitea: { repositoryId: string } | null };
 export type Pull = {
@@ -38,7 +38,10 @@ function Workspace({ base }: { base: string }) {
       setProject(current);
       if (!current.gitea) return;
       const result = await api<{ pulls: Pull[] | null }>(base + "/repository?view=pulls");
-      if (live) setPulls(result.pulls ?? []);
+      if (!live) return;
+      const selected = new URLSearchParams(location.search).get("pr");
+      setPulls(result.pulls ?? []);
+      select(result.pulls?.find((pull) => String(pull.number) === selected));
     }
     void load().catch((err) => {
       if (live) fail(message(err));
@@ -77,7 +80,12 @@ function Workspace({ base }: { base: string }) {
                   type="button"
                   variant="ghost"
                   aria-pressed={pull.number === pr?.number}
-                  onClick={() => select(pull)}
+                  onClick={() => {
+                    const url = new URL(location.href);
+                    url.searchParams.set("pr", String(pull.number));
+                    history.replaceState(null, "", url);
+                    select(pull);
+                  }}
                   className="h-auto min-h-12 w-full justify-start rounded-xl px-3 py-3 text-left text-sm aria-pressed:bg-muted"
                 >
                   <span className="font-mono text-muted-foreground">#{pull.number}</span>
@@ -97,7 +105,7 @@ function Workspace({ base }: { base: string }) {
           <h2 className="break-words text-xl font-semibold">#{pr.number} {pr.title}</h2>
           <p className="break-all text-sm text-muted-foreground">{pr.user.login} → {pr.base.ref}</p>
           <code className="block break-all text-sm">HEAD {pr.head.sha}</code>
-          <Changes key={pr.number + ":" + pr.head.sha} base={base} pr={pr} />
+          <Recovery key={pr.number + ":" + pr.head.sha} base={base} pr={pr} />
         </section>
       )}
     </div>

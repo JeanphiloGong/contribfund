@@ -5,7 +5,7 @@ import { Merge } from "./Merge";
 
 export type Decision = { headSha: string; reward: { amount: string; reason: string } };
 
-export function Reward({ sha, pullPath }: { sha: string; pullPath: string }) {
+export function Reward({ sha, pullPath, refresh }: { sha: string; pullPath: string; refresh: (error?: string) => void }) {
   const [frozen, freeze] = useState(false);
   const [positive, choose] = useState<boolean>();
   const [raw, setAmount] = useState("");
@@ -95,7 +95,7 @@ export function Reward({ sha, pullPath }: { sha: string; pullPath: string }) {
           <p className="break-all tabular-nums">最小单位 {decision.reward.amount}</p>
         </div>
       )}
-      {decision && <Merge pullPath={pullPath} decision={decision} freeze={() => freeze(true)} />}
+      {decision && <Merge pullPath={pullPath} decision={decision} refresh={refresh} freeze={() => freeze(true)} />}
     </section>
   );
 }
