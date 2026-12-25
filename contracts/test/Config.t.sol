@@ -27,7 +27,7 @@ contract ConfigTest is LifecycleTest {
     }
 
     function testSixtyPercentCannotPass() public {
-        s.transfer(alice, 120e6);
+        assertTrue(s.transfer(alice, 120e6));
         uint256 id = propose();
         s.voteChange(id, true);
         vm.warp(block.timestamp + 2 days);
@@ -36,9 +36,9 @@ contract ConfigTest is LifecycleTest {
     }
 
     function testExactlyTwoThirdsAndNoDoubleCountingAfterTransfer() public {
-        s.transfer(alice, 100e6);
+        assertTrue(s.transfer(alice, 100e6));
         uint256 id = propose();
-        s.transfer(bob, 200e6);
+        assertTrue(s.transfer(bob, 200e6));
         vm.prank(bob);
         vm.expectRevert();
         s.voteChange(id, true);

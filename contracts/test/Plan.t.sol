@@ -8,6 +8,8 @@ contract PlanTest is LifecycleTest {
         vm.expectRevert(Corporate.InvalidInput.selector);
         new Corporate("a", "a", address(u), address(this), Corporate.Plan(10, 1, 8, 0, 0), "");
         vm.expectRevert(Corporate.InvalidInput.selector);
+        new Corporate("a", "a", address(u), address(this), Corporate.Plan(10, 1, 10, 0, 0), "");
+        vm.expectRevert(Corporate.InvalidInput.selector);
         new Corporate("a", "a", address(u), address(this), Corporate.Plan(10, 0, 10, 0, 0), "");
         vm.expectRevert(Corporate.InvalidInput.selector);
         new Corporate("a", "a", address(u), address(this), Corporate.Plan(10, 10, 0, 0, 0), "");
