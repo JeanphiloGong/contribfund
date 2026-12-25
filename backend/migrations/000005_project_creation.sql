@@ -16,6 +16,8 @@ CREATE TABLE project_contracts (
     project_id uuid PRIMARY KEY REFERENCES projects(project_id),
     chain_id bigint NOT NULL CHECK (chain_id = 44005),
     initial_owner varchar(42) NOT NULL,
+    allocation jsonb NOT NULL,
+    plan_signature bytea NOT NULL CHECK (octet_length(plan_signature) = 65),
     status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','deploying','deployed','failed')),
     signed_transaction bytea,
     deployment_tx_hash varchar(66),

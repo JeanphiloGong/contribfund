@@ -118,6 +118,7 @@ func run() error {
 		})
 	}
 	projects := projecthttp.Handler{Pool: pool, Git: gitClient, Chain: chain, Origin: origin, WebhookSecret: webhookSecret}
+	routes.With(required).Get("/api/v1/project-deployment", projects.Deployment)
 	routes.With(required).Post("/api/v1/projects", projects.Create)
 	routes.With(optional).Get("/api/v1/projects/{project_id}", projects.Detail)
 	routes.With(optional).Get("/api/v1/projects/{owner}/{name}", projects.Detail)

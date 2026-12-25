@@ -23,7 +23,7 @@ func TestRejectIncompleteArtifact(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := New(t.Context(), "", path, "", common.HexToAddress("0x1234"))
-	if err == nil || !strings.Contains(err.Error(), "missing treasury") {
+	if err == nil || !strings.Contains(err.Error(), "expected Corporate") {
 		t.Fatal(err)
 	}
 }
@@ -78,7 +78,7 @@ func TestCheckDeployment(t *testing.T) {
 	}
 	c := Client{RPC: ethclient.NewClient(rpc.DialInProc(server)), DeployKey: key, Settlement: asset, ABI: abi.ABI{Methods: map[string]abi.Method{}}}
 	defer c.RPC.Close()
-	for name, value := range map[string]any{"name": "jean/test", "symbol": "TST", "owner": owner, "settlementToken": asset, "treasury": vault, "totalSupply": big.NewInt(0), "maxSupply": big.NewInt(0), "initialized": false} {
+	for name, value := range map[string]any{"name": "jean/test", "symbol": "TST", "owner": owner, "settlementToken": asset, "treasury": vault, "totalSupply": big.NewInt(300), "maxSupply": big.NewInt(1000), "founder": owner, "cumulativeIssued": big.NewInt(300), "remainingRewards": big.NewInt(400), "remainingFunding": big.NewInt(200), "unallocated": big.NewInt(100), "lockedRewards": big.NewInt(0)} {
 		typ := "uint256"
 		switch value.(type) {
 		case common.Address:
@@ -100,9 +100,18 @@ func TestCheckDeployment(t *testing.T) {
 	for sig, value := range map[string]common.Address{"share()": p, "asset()": asset, "owner()": owner} {
 		fixture.values[vault][selector(sig)] = common.LeftPadBytes(value.Bytes(), 32)
 	}
+	plan, err := (Allocation{"1000", "300", "400", "200", "100"}).Plan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	addrType, _ := abi.NewType("address", "", nil)
+	uintType, _ := abi.NewType("uint256", "", nil)
+	c.ABI.Methods["balanceOf"] = abi.NewMethod("balanceOf", "balanceOf", abi.Function, "view", true, false, abi.Arguments{{Type: addrType}}, abi.Arguments{{Type: uintType}})
+	input, _ := c.ABI.Pack("balanceOf", owner)
+	fixture.values[p][hexutil.Encode(input)] = common.LeftPadBytes(plan.Initial.Bytes(), 32)
 	tx := types.NewTx(&types.LegacyTx{})
 	receipt := &types.Receipt{BlockHash: header.Hash(), BlockNumber: header.Number, ContractAddress: p, TxHash: tx.Hash(), Status: 1}
-	check := func() error { return c.CheckDeployment(t.Context(), tx, receipt, "jean/test", "TST", owner) }
+	check := func() error { return c.CheckDeployment(t.Context(), tx, receipt, "jean/test", "TST", owner, plan) }
 	if err := check(); err != nil {
 		t.Fatal(err)
 	}
@@ -115,6 +124,11 @@ func TestCheckDeployment(t *testing.T) {
 		}
 		fixture.values[vault][k] = original
 	}
+	fixture.values[p][hexutil.Encode(input)] = make([]byte, 32)
+	if err := check(); err == nil || !strings.Contains(err.Error(), "founder balance") {
+		t.Fatal(err)
+	}
+	fixture.values[p][hexutil.Encode(input)] = common.LeftPadBytes(plan.Initial.Bytes(), 32)
 	fixture.missingCode = true
 	if err := check(); err == nil {
 		t.Fatal("accepted treasury with no code")

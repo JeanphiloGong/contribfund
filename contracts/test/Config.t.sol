@@ -1,60 +1,99 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.24;
-
-import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {LifecycleTest} from "./Lifecycle.t.sol";
 import {Corporate} from "../src/templates/corporate/Corporate.sol";
+import {ContribRewardShare} from "../src/sdk/ContribRewardShare.sol";
 
 contract ConfigTest is LifecycleTest {
-    function testDefaultPlan() public {
-        Corporate.Plan memory p =
-            Corporate.Plan(10_000_000e6, alice, 3_000_000e6, 1_000_000e6, 1_000_000e6, 5_000_000e6);
-        s.validatePlan(p);
-        assertEq(s.maxSupply(), 0);
-
-        vm.expectEmit(true, false, false, true, address(s));
-        emit Corporate.Configured(alice, p.cap);
-        s.configure(p);
-
-        assertEq(s.maxSupply(), p.cap);
-        assertEq(s.founder(), alice);
-        assertEq(s.remainingFounder(), p.initial);
-        assertEq(s.remainingRewards(), p.incentive);
-        assertEq(s.remainingFunding(), p.funding);
-        assertEq(s.unallocated(), p.unallocated);
-        assertEq(s.cumulativeIssued(), 0);
-        assertEq(s.totalSupply(), 0);
-        assertEq(u.balanceOf(address(t)), 0);
+    function propose() internal returns (uint256) {
+        vm.roll(block.number + 1);
+        return s.proposeChange(Corporate.Pool.Unallocated, Corporate.Pool.Rewards, 60e6, "more PRs");
     }
 
-    function testOnlyOwnerCanConfigureOnce() public {
-        Corporate.Plan memory p = Corporate.Plan(1000e6, alice, 300e6, 400e6, 200e6, 100e6);
+    function testSingleHolderStillWaitsAndCannotExecuteTwice() public {
+        uint256 id = propose();
+        s.voteChange(id, true);
+        vm.warp(block.timestamp + 1 days);
+        vm.expectRevert();
+        s.executeChange(id);
+        vm.warp(block.timestamp + 1 days);
         vm.prank(bob);
-        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, bob));
-        s.configure(p);
-
-        s.configure(p);
-        p.founder = bob;
-        vm.expectRevert(Corporate.InvalidInput.selector);
-        s.configure(p);
-        assertEq(s.founder(), alice);
-        assertEq(s.maxSupply(), 1000e6);
-        assertEq(
-            s.remainingFounder() + s.remainingRewards() + s.remainingFunding() + s.unallocated(),
-            s.maxSupply()
-        );
-        assertEq(s.totalSupply(), 0);
+        s.executeChange(id);
+        assertEq(s.remainingRewards(), 460e6);
+        assertEq(s.unallocated(), 40e6);
+        assertEq(s.totalSupply(), 300e6);
+        vm.expectRevert();
+        s.executeChange(id);
     }
 
-    function testRejectedPlanCanBeCorrected() public {
-        Corporate.Plan memory p = Corporate.Plan(1000e6, alice, 300e6, 400e6, 200e6, 99e6);
-        vm.expectRevert(Corporate.InvalidInput.selector);
-        s.configure(p);
-        assertEq(s.maxSupply(), 0);
-        assertEq(s.founder(), address(0));
+    function testSixtyPercentCannotPass() public {
+        s.transfer(alice, 120e6);
+        uint256 id = propose();
+        s.voteChange(id, true);
+        vm.warp(block.timestamp + 2 days);
+        vm.expectRevert();
+        s.executeChange(id);
+    }
 
-        p.unallocated = 100e6;
-        s.configure(p);
-        assertEq(s.unallocated(), 100e6);
+    function testExactlyTwoThirdsAndNoDoubleCountingAfterTransfer() public {
+        s.transfer(alice, 100e6);
+        uint256 id = propose();
+        s.transfer(bob, 200e6);
+        vm.prank(bob);
+        vm.expectRevert();
+        s.voteChange(id, true);
+        s.voteChange(id, true);
+        vm.expectRevert();
+        s.voteChange(id, true);
+        vm.warp(block.timestamp + 2 days);
+        s.executeChange(id);
+        assertEq(s.remainingRewards(), 460e6);
+    }
+
+    function testExecutionProtectsLaterLocksAndCompetingProposals() public {
+        uint256 id = propose();
+        uint256 rival = propose();
+        uint256 funding =
+            s.proposeChange(Corporate.Pool.Rewards, Corporate.Pool.Funding, 80e6, "round");
+        s.voteChange(id, true);
+        s.voteChange(rival, true);
+        s.voteChange(funding, true);
+        s.reserveReward("open", alice, 390e6);
+        vm.warp(block.timestamp + 2 days);
+        s.executeChange(id);
+        vm.expectRevert(ContribRewardShare.InsufficientAllocation.selector);
+        s.executeChange(rival);
+        vm.expectRevert(ContribRewardShare.InsufficientAllocation.selector);
+        s.executeChange(funding);
+        assertEq(s.lockedRewards(), 390e6);
+        assertEq(s.remainingFunding(), 200e6);
+    }
+
+    function testOnlyOwnerProposesAndOnlySnapshotHoldersVote() public {
+        vm.roll(block.number + 1);
+        vm.prank(alice);
+        vm.expectRevert();
+        s.proposeChange(Corporate.Pool.Funding, Corporate.Pool.Unallocated, 10e6, "release");
+        uint256 id =
+            s.proposeChange(Corporate.Pool.Funding, Corporate.Pool.Unallocated, 10e6, "release");
+        vm.prank(alice);
+        vm.expectRevert();
+        s.voteChange(id, true);
+        s.voteChange(id, true);
+        vm.warp(block.timestamp + 2 days);
+        s.executeChange(id);
+        assertEq(s.remainingFunding(), 190e6);
+        assertEq(s.unallocated(), 110e6);
+        assertEq(s.cumulativeIssued(), 300e6);
+    }
+
+    function testRejectInvalidChanges() public {
+        vm.roll(block.number + 1);
+        vm.expectRevert(Corporate.InvalidInput.selector);
+        s.proposeChange(Corporate.Pool.Rewards, Corporate.Pool.Rewards, 1, "same pool");
+        vm.expectRevert(Corporate.InvalidInput.selector);
+        s.proposeChange(Corporate.Pool.Funding, Corporate.Pool.Rewards, 201e6, "more");
+        vm.expectRevert(Corporate.InvalidInput.selector);
+        s.proposeChange(Corporate.Pool.Funding, Corporate.Pool.Rewards, 0, "zero");
     }
 }

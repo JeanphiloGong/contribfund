@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math/big"
 	"net/http"
 	"regexp"
 	"unicode/utf8"
@@ -14,6 +15,9 @@ import (
 	identityhttp "github.com/JeanphiloGong/contribfund/internal/http/identity"
 	"github.com/JeanphiloGong/contribfund/internal/integration/aevum"
 	"github.com/JeanphiloGong/contribfund/internal/integration/gitea"
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -61,10 +65,16 @@ func (h Handler) input(w http.ResponseWriter, r *http.Request, value any) bool {
 	return true
 }
 
+func (h Handler) Deployment(w http.ResponseWriter, r *http.Request) {
+	send(w, 200, map[string]any{"deployer": h.Chain.Deployer(), "asset": h.Chain.Settlement})
+}
+
 type createInput struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	ChainID     int64  `json:"chainId"`
+	Allocation  aevum.Allocation `json:"allocation"`
+	Signature   hexutil.Bytes    `json:"signature,omitempty"`
+	Name        string           `json:"name"`
+	Description string           `json:"description"`
+	ChainID     int64            `json:"chainId"`
 }
 
 func (h Handler) Create(w http.ResponseWriter, r *http.Request) {
@@ -83,6 +93,13 @@ func (h Handler) Create(w http.ResponseWriter, r *http.Request) {
 		fail(w, 422, "INVALID_PROJECT_INPUT")
 		return
 	}
+	if _, err := in.Allocation.Plan(); err != nil {
+		fail(w, 422, "INVALID_ALLOCATION")
+		return
+	}
+	// Retries identify the same plan even when the wallet signs it again.
+	signature := in.Signature
+	in.Signature = nil
 	body, _ := json.Marshal(in)
 	hash := fmt.Sprintf("%x", sha256.Sum256(body))
 	ctx := r.Context()
@@ -104,6 +121,24 @@ func (h Handler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
+		owner := common.HexToAddress(user.ActiveWalletBinding.WalletAddress)
+		digest, errDigest := h.Chain.PlanDigest(user.GiteaLogin+"/"+in.Name, in.Name+"@"+user.GiteaLogin, owner, in.Allocation)
+		if errDigest != nil {
+			internal(w, errDigest)
+			return
+		}
+		if len(signature) != 65 || !crypto.ValidateSignatureValues(signature[64]-27,
+			new(big.Int).SetBytes(signature[:32]), new(big.Int).SetBytes(signature[32:64]), true) {
+			fail(w, 422, "SIGNATURE_INVALID")
+			return
+		}
+		signature[64] -= 27
+		pub, recoverErr := crypto.SigToPub(digest, signature)
+		signature[64] += 27
+		if recoverErr != nil || crypto.PubkeyToAddress(*pub) != owner {
+			fail(w, 422, "SIGNATURE_INVALID")
+			return
+		}
 		projectID = uuid.NewString()
 		_, err = tx.Exec(ctx, `
             INSERT INTO projects
@@ -112,8 +147,8 @@ func (h Handler) Create(w http.ResponseWriter, r *http.Request) {
 			projectID, user.ID, user.GiteaLogin, in.Name, in.Description, key, hash)
 		if err == nil {
 			_, err = tx.Exec(ctx, `INSERT INTO project_contracts
-                (project_id,chain_id,initial_owner) VALUES ($1,$2,$3)`,
-				projectID, in.ChainID, user.ActiveWalletBinding.WalletAddress)
+                (project_id,chain_id,initial_owner,allocation,plan_signature) VALUES ($1,$2,$3,$4,$5)`,
+				projectID, in.ChainID, user.ActiveWalletBinding.WalletAddress, in.Allocation, []byte(signature))
 		}
 		var conflict *pgconn.PgError
 		if errors.As(err, &conflict) && conflict.ConstraintName == "projects_owner_name" {

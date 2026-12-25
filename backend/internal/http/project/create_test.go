@@ -2,6 +2,10 @@ package projecthttp
 
 import (
 	"encoding/json"
+	"github.com/JeanphiloGong/contribfund/internal/integration/aevum"
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/crypto"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -49,10 +53,20 @@ func TestCreateReplay(t *testing.T) {
           VALUES ($1,17,'jean',now(),now())`, id)
 	exec(`INSERT INTO sessions (session_id_hash,user_id,expires_at,last_seen_at,created_at)
           VALUES ($1,$2,$3,now(),now())`, session.Hash, id, session.ExpiresAt)
+	founderKey, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := crypto.PubkeyToAddress(founderKey.PublicKey)
+	deployKey, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	chain := &aevum.Client{DeployKey: deployKey, Settlement: common.HexToAddress("0xdead")}
 	exec(`INSERT INTO wallet_bindings (binding_id,user_id,chain_id,wallet_address,nonce_hash,verified_at,created_at)
-          VALUES ($1,$2,44005,'0x'||repeat('1',40),repeat('a',64),now(),now())`, uuid.New(), id)
+          VALUES ($1,$2,44005,$3,repeat('a',64),now(),now())`, uuid.New(), id, owner.Hex())
 
-	h := Handler{Pool: pool, Origin: "http://localhost:3000"}
+	h := Handler{Pool: pool, Chain: chain, Origin: "http://localhost:3000"}
 	router := chi.NewRouter()
 	router.With(identityhttp.RequireAuthenticatedSession(identity.NewStore(pool), time.Now)).
 		Post("/api/v1/projects", h.Create)
@@ -66,7 +80,29 @@ func TestCreateReplay(t *testing.T) {
 		router.ServeHTTP(res, req)
 		return res
 	}
-	const body = `{"name":"Ichigo","chainId":44005}`
+	signed := func(name string) string {
+		a := aevum.Allocation{Cap: "1000", Initial: "300", Incentive: "400", Funding: "200", Unallocated: "100"}
+		digest, err := chain.PlanDigest("jean/"+name, name+"@jean", owner, a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sig, err := crypto.Sign(digest, founderKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sig[64] += 27
+		raw, _ := json.Marshal(createInput{Name: name, ChainID: 44005, Allocation: a, Signature: hexutil.Bytes(sig)})
+		return string(raw)
+	}
+	body := signed("Ichigo")
+	invalid := strings.Replace(body, "300", "301", 1)
+	if res := post(invalid, "attempt-1"); res.Code != 422 || !strings.Contains(res.Body.String(), "INVALID_ALLOCATION") {
+		t.Fatal(res.Body.String())
+	}
+	changed := strings.Replace(strings.Replace(body, "300", "301", 1), "400", "399", 1)
+	if res := post(changed, "attempt-1"); res.Code != 422 || !strings.Contains(res.Body.String(), "SIGNATURE_INVALID") {
+		t.Fatal(res.Body.String())
+	}
 	for _, invalid := range []string{"", "CF Lab", "-lab", "lab-", "cf--lab", strings.Repeat("a", 65)} {
 		res := post(strings.Replace(body, "Ichigo", invalid, 1), "attempt-1")
 		if res.Code != 422 || !strings.Contains(res.Body.String(), "INVALID_PROJECT_INPUT") {
@@ -99,13 +135,16 @@ func TestCreateReplay(t *testing.T) {
 	if conflict.Code != 409 || !strings.Contains(conflict.Body.String(), "IDEMPOTENCY_KEY_REUSED") {
 		t.Fatalf("expected conflict: %d %s", conflict.Code, conflict.Body)
 	}
-	duplicate := post(`{"name":"ichigo","chainId":44005}`, "attempt-2")
+	if res := post(changed, "attempt-1"); res.Code != 409 {
+		t.Fatal("changed plan was replayed")
+	}
+	duplicate := post(signed("ichigo"), "attempt-2")
 	if duplicate.Code != 409 || !strings.Contains(duplicate.Body.String(), "PROJECT_NAME_TAKEN") {
 		t.Fatalf("expected name conflict: %d %s", duplicate.Code, duplicate.Body)
 	}
 	// Reject only the second insert in this disposable database.
 	exec(`ALTER TABLE project_contracts ADD CONSTRAINT test_reject_insert CHECK (false) NOT VALID`)
-	failed := post(strings.Replace(body, "Ichigo", "another", 1), "attempt-3")
+	failed := post(signed("another"), "attempt-3")
 	exec(`ALTER TABLE project_contracts DROP CONSTRAINT test_reject_insert`)
 	if failed.Code != 500 {
 		t.Fatalf("expected contract insert failure: %d %s", failed.Code, failed.Body)

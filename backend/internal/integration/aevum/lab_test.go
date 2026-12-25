@@ -38,8 +38,31 @@ func TestVerifyDual(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	owner := common.HexToAddress("0xaabb")
-	signed, err := c.SignDeployment(ctx, "jean/lab", "LAB", owner)
+	founderKey, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := crypto.PubkeyToAddress(founderKey.PublicKey)
+	allocation := Allocation{"10000000000000", "3000000000000", "1000000000000", "1000000000000", "5000000000000"}
+	plan, err := allocation.Plan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest, err := c.PlanDigest("jean/lab", "lab@jean", owner, allocation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signature, err := crypto.Sign(digest, founderKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signature[64] += 27
+	tampered := plan
+	tampered.Initial, tampered.Incentive = plan.Incentive, plan.Initial
+	if _, err = c.SignDeployment(ctx, "jean/lab", "lab@jean", owner, tampered, signature); err == nil {
+		t.Fatal("tampered plan accepted")
+	}
+	signed, err := c.SignDeployment(ctx, "jean/lab", "lab@jean", owner, plan, signature)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +84,7 @@ func TestVerifyDual(t *testing.T) {
 		t.Fatal("unexpected creation bytecode")
 	}
 	values, err := c.ABI.Constructor.Inputs.Unpack(args)
-	if err != nil || len(values) != 4 || values[0] != "jean/lab" || values[1] != "LAB" || values[2] != asset || values[3] != owner {
+	if err != nil || len(values) != 6 || values[0] != "jean/lab" || values[1] != "lab@jean" || values[2] != asset || values[3] != owner {
 		t.Fatalf("constructor arguments %v: %v", values, err)
 	}
 	if err := c.RPC.SendTransaction(ctx, &tx); err != nil {
@@ -81,10 +104,10 @@ func TestVerifyDual(t *testing.T) {
 	if final.Number.Cmp(receipt.BlockNumber) < 0 {
 		t.Fatalf("receipt block %s not finalized at %s", receipt.BlockNumber, final.Number)
 	}
-	if err := c.CheckDeployment(ctx, &tx, receipt, "jean/lab", "LAB", owner); err != nil {
+	if err := c.CheckDeployment(ctx, &tx, receipt, "jean/lab", "lab@jean", owner, plan); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.CheckDeployment(ctx, &tx, receipt, "jean/lab", "LAB", from); err == nil || err.Error() != "owner mismatch" {
+	if err := c.CheckDeployment(ctx, &tx, receipt, "jean/lab", "lab@jean", from, plan); err == nil || err.Error() != "owner mismatch" {
 		t.Fatalf("expected owner mismatch, got %v", err)
 	}
 	treasury, err := c.Read(ctx, receipt.ContractAddress, receipt.BlockNumber, "treasury")

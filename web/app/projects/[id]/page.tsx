@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { api, message } from "@/app/lib/client";
 import Portfolio from "./portfolio";
 
-const states = { pending: "等待部署", deploying: "部署中", deployed: "部署已确认", failed: "创建失败" };
+const states = { pending: "等待部署", deploying: "部署中", deployed: "部署与创始发行已确认", failed: "创建失败" };
 type Project = {
   path: string;
   description: string;
@@ -107,7 +107,7 @@ function Detail({ id }: { id: string }) {
           {contract.status === "deployed" && contract.contractAddress && (
             <>
               <Button asChild>
-                <Link href={"/projects/" + id + "/allocation"}>分配方案与首发</Link>
+                <Link href={"/projects/" + id + "/allocation"}>额度调整与投票</Link>
               </Button>
               <Portfolio token={contract.contractAddress} id={id} />
             </>

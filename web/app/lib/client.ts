@@ -55,6 +55,7 @@ const errors: Record<string, string> = {
   IDEMPOTENCY_KEY_REUSED: "请求键与原提交不符，请核对已有项目。",
   PROJECT_NOT_FOUND: "项目不存在或当前账户无权访问。",
   WALLET_BINDING_REQUIRED: "请先绑定测试网钱包。",
+  INVALID_ALLOCATION: "请核对初始分配和发行上限。",
   INVALID_PROJECT_INPUT: "请检查仓库名称和简介。",
   AUTHENTICATION_REQUIRED: "登录已过期，请重新登录。",
   ORIGIN_DENIED: "站点来源未获授权，请检查 WEB_ORIGIN。",

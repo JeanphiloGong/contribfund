@@ -5,7 +5,14 @@ import { useEffect, useState, useRef, type FormEvent } from "react";
 import { FolderGit2, ArrowRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { api, message, type Me } from "@/app/lib/client";
+import {parseUnits, type Address} from "viem";
+import { api, message, wallet, type Me } from "@/app/lib/client";
+
+const defaults = { cap: "10000000", initial: "3000000", incentive: "1000000", funding: "1000000", unallocated: "5000000" };
+const fields = [
+  ["cap", "发行上限"], ["initial", "创始份额"], ["incentive", "贡献激励池"],
+  ["funding", "融资额度"], ["unallocated", "未分配额度"],
+] as const;
 
 export default function NewProject() {
   const [me, setMe] = useState<Me | null>();
@@ -58,7 +65,7 @@ export default function NewProject() {
       </div>
       <h1 className="mb-3 text-3xl font-bold">创建项目</h1>
       <p className="mb-8 leading-7 text-muted-foreground">
-        提交后将自动创建 Gitea 仓库，部署份额合约和独立金库。发行额度稍后设置。
+        确认初始分配后，平台自动建仓并支付部署费用。合约和金库创建成功时，创始份额直接发到绑定钱包。
       </p>
       {error && (
         <div role="alert">
@@ -89,13 +96,20 @@ export default function NewProject() {
   );
 }
 
-function Create({ user, owner }: { user: Me["user"]; owner: string }) {
+function Create({ user, owner }: { user: Me["user"]; owner: Address }) {
   const router = useRouter();
   const storageKey = "contribfund:create:" + user.userId + ":" + owner;
   const [saved] = useState(() => JSON.parse(sessionStorage.getItem(storageKey) ?? "null")?.draft);
   const [name, setName] = useState<string>(saved?.name ?? "");
   const [description, setDescription] = useState<string>(saved?.description ?? "");
-  const restored = saved && name === saved.name && description === saved.description;
+  const [plan, setPlan] = useState<typeof defaults>(saved?.plan ?? defaults);
+  const restored = saved && name === saved.name && description === saved.description &&
+    fields.every(([field]) => plan[field] === saved.plan?.[field]);
+  const amounts = fields.map(([field]) => /^(0|[1-9][0-9]*)(\.[0-9]{1,6})?$/.test(plan[field])
+    ? parseUnits(plan[field], 6) : -1n);
+  const [cap, initial, incentive, funding, unallocated] = amounts;
+  const valid = amounts.every(n => n >= 0n) && cap < 1n << 208n && initial > 0n && incentive > 0n &&
+    initial + incentive + funding + unallocated === cap;
   const [error, fail] = useState("");
   const [busy, lock] = useState(false);
   const active = useRef(true);
@@ -109,13 +123,15 @@ function Create({ user, owner }: { user: Me["user"]; owner: string }) {
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (sending.current) return;
-    const draft = { name, description };
+    if (!valid) return;
+    const draft = { name, description, plan };
     sending.current = true;
     lock(true);
     fail("");
     try {
       // Keep the attempt even if the identity check loses its connection.
-      const payload = { ...draft, chainId: 44005 };
+      const allocation = Object.fromEntries(fields.map(([field], i) => [field, String(amounts[i])]));
+      const payload = { name, description, chainId: 44005, allocation };
       const request = JSON.stringify(payload);
       const last = JSON.parse(sessionStorage.getItem(storageKey) ?? "null");
       const key = last?.request === request ? last.key : crypto.randomUUID();
@@ -130,7 +146,26 @@ function Create({ user, owner }: { user: Me["user"]; owner: string }) {
         location.reload();
         return;
       }
-      const { projectId } = await api<{ projectId: string }>("/projects", payload, {
+      const { asset, deployer } = await api<{ asset: Address; deployer: Address }>("/project-deployment");
+      const client = await wallet(owner);
+      if (!active.current) return;
+      const signature = await client.signTypedData({
+        domain: { name: "ContribFund", version: "1", chainId: 44005, verifyingContract: deployer },
+        primaryType: "Plan",
+        types: { Plan: [
+          { name: "name", type: "string" }, { name: "symbol", type: "string" },
+          { name: "asset", type: "address" }, { name: "founder", type: "address" },
+          { name: "cap", type: "uint256" }, { name: "initial", type: "uint256" },
+          { name: "incentive", type: "uint256" }, { name: "funding", type: "uint256" },
+          { name: "unallocated", type: "uint256" },
+        ] },
+        message: {
+          name: user.giteaLogin + "/" + name, symbol: name + "@" + user.giteaLogin,
+          asset, founder: owner, cap, initial, incentive, funding, unallocated,
+        },
+      });
+      if (!active.current) return;
+      const { projectId } = await api<{ projectId: string }>("/projects", { ...payload, signature }, {
         "Idempotency-Key": key,
       });
       sessionStorage.removeItem(storageKey);
@@ -185,6 +220,30 @@ function Create({ user, owner }: { user: Me["user"]; owner: string }) {
           </dl>
           <p className="mt-4 border-t pt-3 text-muted-foreground">合约名称和资产符号在部署后公开且固定。</p>
         </div>
+        <section aria-labelledby="allocation">
+          <div className="mb-4 flex items-center justify-between">
+            <h2 id="allocation" className="text-xl font-semibold">初始分配</h2>
+            <Button type="button" variant="ghost" onClick={() => { setPlan(defaults); fail(""); }}>恢复默认</Button>
+          </div>
+          {fields.map(([field, label], i) => (
+            <label key={field} className="mb-3 grid grid-cols-[6rem_minmax(0,1fr)_4rem] items-center gap-2 text-sm">
+              {label}
+              <Input required name={field} inputMode="decimal" maxLength={64}
+                value={plan[field]} className="text-right tabular-nums"
+                onChange={e => setPlan({ ...plan, [field]: e.target.value })} />
+              <span className="text-right tabular-nums text-muted-foreground">
+                {i === 0 ? "枚" : cap > 0n && amounts[i] >= 0n && amounts[i] <= cap
+                  ? Number(amounts[i] * 10000n / cap) / 100 + "%" : "—"}
+              </span>
+            </label>
+          ))}
+          {!valid && <p role="alert" className="mb-2 text-sm text-destructive">
+            请填写非负数量，最多六位小数。创始和激励须大于零，四项合计须等于有效上限。
+          </p>}
+          <p className="text-sm leading-6 text-muted-foreground">
+            仅创始份额立即发行。钱包签名使用最小单位（1 枚 = 1,000,000）。上限固定，后续调整剩余额度需至少三分之二在外份额赞成。
+          </p>
+        </section>
         {restored && !error && (
           <p role="status">已恢复上次输入。保持内容不变重试，可找回已登记的项目。</p>
         )}
@@ -193,8 +252,8 @@ function Create({ user, owner }: { user: Me["user"]; owner: string }) {
             {error}
           </p>
         )}
-        <Button>
-          {busy ? "正在提交…" : "创建项目"}
+        <Button disabled={!valid}>
+          {busy ? "等待钱包签名与登记…" : "签名并创建项目"}
           <ArrowRight size={18} />
         </Button>
       </fieldset>
