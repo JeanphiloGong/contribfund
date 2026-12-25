@@ -6,6 +6,9 @@ import {IContributionReward} from "./IContributionReward.sol";
 abstract contract ContribRewardShare is ContribShare, IContributionReward {
     error InvalidReward();
     error InsufficientAllocation();
+    error UnauthorizedExecutor();
+
+    event RewardExecutorChanged(address indexed previous, address indexed next);
 
     struct Reward {
         address recipient;
@@ -16,6 +19,14 @@ abstract contract ContribRewardShare is ContribShare, IContributionReward {
     uint256 public override lockedRewards;
     mapping(bytes32 => Reward) public override reservations;
     mapping(bytes32 => bool) public override contributionIssued;
+
+    address public rewardExecutor;
+
+    function setRewardExecutor(address next) external onlyOwner {
+        if (next == owner()) revert UnauthorizedExecutor();
+        emit RewardExecutorChanged(rewardExecutor, next);
+        rewardExecutor = next;
+    }
 
     /// Total deliverable amount, including outstanding reservations.
     function _rewardCapacity(address recipient) internal view virtual returns (uint256);
@@ -42,7 +53,9 @@ abstract contract ContribRewardShare is ContribShare, IContributionReward {
         emit RewardCancelled(decision);
     }
 
-    function releaseReward(bytes32 decision, bytes32 key) external onlyOwner {
+    function releaseReward(bytes32 decision, bytes32 key) external {
+        // The executor may have accepted ownership since it was appointed.
+        if (msg.sender != rewardExecutor || msg.sender == owner()) revert UnauthorizedExecutor();
         Reward storage reward = reservations[decision];
         if (reward.state != RewardState.Locked || key == 0 || contributionIssued[key]) {
             revert InvalidReward();

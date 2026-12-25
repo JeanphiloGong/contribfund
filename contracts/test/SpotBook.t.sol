@@ -11,7 +11,9 @@ contract SpotBookTest is LifecycleTest {
     function prepareMarket() internal {
         s.configure(Corporate.Plan(1000e6, address(this), 300e6, 400e6, 200e6, 100e6));
         s.issueFounders();
+        s.setRewardExecutor(address(0xE1));
         s.reserveReward("pr", alice, 50e6);
+        vm.prank(address(0xE1));
         s.releaseReward("pr", "merge");
         book = new SpotBook(s, u, address(this));
         book.setOpen(true);
