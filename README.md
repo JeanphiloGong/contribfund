@@ -129,6 +129,14 @@ done
 
 A receipt log reports the observed status. Both database records stay `submitted` until final settlement is implemented. Use one dedicated executor per database. Any `submitted` attempt blocks further signing across restarts to avoid reusing its nonce. A decision may be signed a second time only after its first attempt is recorded as `reverted` and the decision enters `retry`.
 
+### Inspect a reward receipt
+
+From the repository root, set `LAB_DB`, `ETH_RPC_URL` and `DECISION_ID` to the isolated database, local chain 44005 endpoint and reward decision UUID. Run `backend/scripts/verify-reward-receipt.sh` with `psql`, `cast` and `jq` installed. It reads the latest payout hash and original decision without accessing the signing key or signed transaction.
+
+The check supports the registered Corporate contracts in this exercise. It requires an `Awarded` event for the decision and contribution key and a `Transfer` from the zero address. Both must come from the project contract in the same transaction and block and match the original recipient and amount.
+
+Exit code 0 reports matching events and the observed block. Code 2 means no receipt yet and code 3 means a revert was observed. Treat other errors as unresolved. The command never changes either database record. Finality and settlement require a separate check.
+
 ## Planned architecture
 
 ```text

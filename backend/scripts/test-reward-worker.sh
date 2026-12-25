@@ -92,6 +92,24 @@ class Fixture(BaseHTTPRequestHandler):
         request = Request(os.environ["ETH_RPC_URL"], body, {"Content-Type": "application/json"})
         with urlopen(request) as response:
             result = response.read()
+        if method == "eth_getTransactionReceipt" and self.path.startswith("/receipt-"):
+            reply = json.loads(result)
+            receipt = reply["result"]
+            awarded = next(log for log in receipt["logs"] if len(log["topics"]) == 4)
+            transfer = next(log for log in receipt["logs"] if len(log["topics"]) == 3)
+            if self.path == "/receipt-other-contract":
+                receipt["to"] = receipt["from"]
+            elif self.path == "/receipt-wrong-key":
+                awarded["topics"][2] = "0x" + "00" * 32
+            elif self.path == "/receipt-wrong-recipient":
+                awarded["topics"][3] = "0x" + "00" * 32
+            elif self.path == "/receipt-other-tx":
+                transfer["transactionHash"] = "0x" + "00" * 32
+            elif self.path == "/receipt-wrong-source":
+                transfer["topics"][1] = transfer["topics"][2]
+            elif self.path == "/receipt-wrong-amount":
+                transfer["data"] = "0x" + "00" * 32
+            result = json.dumps(reply).encode()
         if self.path == "/lost-response" and method == "eth_sendRawTransaction":
             return self.send_error(504)
         self.send_response(200)
@@ -251,6 +269,18 @@ ETH_RPC_URL="$GITEA/lookup-error" check_resume "$decision paused: 503"
 [[ $(cast rpc eth_getTransactionByHash "$tx_hash") == null ]]
 [[ $(cast nonce "$executor") == 0 ]]
 
+check_receipt() {
+    local code=0
+    DECISION_ID="$decision" PGOPTIONS="-c default_transaction_read_only=on" \
+        scripts/verify-reward-receipt.sh > "$LAB_DIR/receipt" 2>&1 || code=$?
+    if [[ $code != "$1" ]] || ! grep -Fq "$2" "$LAB_DIR/receipt"; then
+        cat "$LAB_DIR/receipt" >&2
+        exit 1
+    fi
+    [[ $(lab_sql -c "$stored_sql") == "$tx_hash|$raw" ]]
+    echo "Receipt check: $2"
+}
+
 # Lose the response after Anvil accepts the bytes. Restart while mining is paused.
 snapshot=$(cast rpc evm_snapshot | jq -r .)
 cast rpc evm_setAutomine false >/dev/null
@@ -258,6 +288,7 @@ ETH_RPC_URL="$GITEA/lost-response" check_resume "broadcast unconfirmed, check or
 cast rpc eth_getTransactionByHash "$tx_hash" | jq -e --arg hash "$tx_hash" '
     .hash == $hash and .blockNumber == null' >/dev/null
 check_resume "$tx_hash already known"
+check_receipt 2 "$tx_hash no receipt"
 [[ $(cast call "$token" 'balanceOf(address)(uint256)' "$author") == 0 ]]
 
 # A dropped transaction can only be resubmitted with its original signature.
@@ -269,6 +300,14 @@ check_resume "$tx_hash already known"
 cast rpc evm_setAutomine true >/dev/null
 cast rpc anvil_mine 0x80 >/dev/null
 check_resume "$tx_hash receipt status 1"
+check_receipt 0 "$tx_hash Awarded and Transfer match"
+ETH_RPC_URL="$GITEA/receipt-other-contract" check_receipt 1 "receipt mismatch"
+for fault in wrong-key wrong-recipient; do
+    ETH_RPC_URL="$GITEA/receipt-$fault" check_receipt 1 "Awarded mismatch"
+done
+for fault in other-tx wrong-source wrong-amount; do
+    ETH_RPC_URL="$GITEA/receipt-$fault" check_receipt 1 "Transfer mismatch"
+done
 check_resume "$tx_hash receipt status 1"
 [[ $(cast nonce "$executor") == 1 ]]
 [[ $(cast call "$token" 'balanceOf(address)(uint256)' "$author" | cut -d' ' -f1) == 50000000 ]]
@@ -281,6 +320,7 @@ send_to_token 'setRewardExecutor(address)' "$(cast address-zero)" >/dev/null
 cast publish --async "$raw" >/dev/null
 cast rpc anvil_mine 0x80 >/dev/null
 check_resume "$tx_hash receipt status 0"
+check_receipt 3 "$tx_hash revert observed"
 [[ $(cast call "$token" 'balanceOf(address)(uint256)' "$author") == 0 ]]
 send_to_token 'setRewardExecutor(address)' "$executor" >/dev/null
 cast rpc anvil_mine 0x80 >/dev/null
@@ -291,6 +331,8 @@ lab_sql -c "UPDATE reward_attempts SET status='reverted';
 "$LAB_DIR/worker" > "$LAB_DIR/round" 2>&1
 grep -Fq "$decision stored " "$LAB_DIR/round" || { cat "$LAB_DIR/round"; exit 1; }
 [[ $(lab_sql -c "SELECT count(*) FROM reward_attempts WHERE decision_id='$decision'") == 2 ]]
+IFS='|' read -r tx_hash raw <<< "$(lab_sql -c "$stored_sql")"
+check_receipt 2 "$tx_hash no receipt"
 lab_sql -c "UPDATE reward_attempts SET status='reverted';
     UPDATE reward_decisions SET status='retry' WHERE decision_id='$decision'"
 cast rpc anvil_setNonce "$executor" 0x2 >/dev/null
