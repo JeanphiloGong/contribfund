@@ -7,7 +7,9 @@ import {ContribRewardShare} from "../src/sdk/ContribRewardShare.sol";
 
 contract GiftTest is LifecycleTest {
     function testTransfer() public {
+        s.setRewardExecutor(address(0xE1));
         s.reserveReward("pr", alice, 50e6);
+        vm.prank(address(0xE1));
         s.releaseReward("pr", "merge");
 
         vm.startPrank(alice);
@@ -30,6 +32,7 @@ contract GiftTest is LifecycleTest {
         assertTrue(s.contributionIssued("merge"));
         s.reserveReward("other", bob, 10e6);
         vm.expectRevert(ContribRewardShare.InvalidReward.selector);
+        vm.prank(address(0xE1));
         s.releaseReward("other", "merge");
     }
 }

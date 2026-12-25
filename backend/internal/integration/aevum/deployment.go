@@ -58,6 +58,7 @@ func New(ctx context.Context, rpcURL, artifactPath, deploymentKey string, settle
 	}
 	for _, method := range []string{
 		"treasury", "proposeChange", "voteChange", "executeChange", "reserveReward", "releaseReward", "cancelReward",
+		"rewardExecutor", "setRewardExecutor",
 		"reservations", "lockedRewards", "remainingRewards", "remainingFunding", "unallocated",
 		"contributionIssued", "maxSupply", "founder", "cumulativeIssued", "balanceOf",
 		"name", "symbol", "owner", "settlementToken", "totalSupply",
