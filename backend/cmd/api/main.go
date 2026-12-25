@@ -10,6 +10,7 @@ import (
 	"time"
 
 	identityhttp "github.com/JeanphiloGong/contribfund/internal/http/identity"
+	notificationhttp "github.com/JeanphiloGong/contribfund/internal/http/notification"
 	projecthttp "github.com/JeanphiloGong/contribfund/internal/http/project"
 	wallethttp "github.com/JeanphiloGong/contribfund/internal/http/wallet"
 	"github.com/JeanphiloGong/contribfund/internal/identity"
@@ -107,6 +108,9 @@ func run() error {
 
 	routes := apiRoutes(handler, wallethttp.Handler{Pool: pool, Origin: origin})
 	required := identityhttp.RequireAuthenticatedSession(store, time.Now)
+	messages := notificationhttp.Handler{Pool: pool, Origin: origin}
+	routes.With(required).Get("/api/v1/me/notifications", messages.List)
+	routes.With(required).Post("/api/v1/me/notifications/read", messages.Read)
 	// Load a session only when the browser supplies a cookie. The detail handler hides inactive projects from anonymous readers.
 	optional := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

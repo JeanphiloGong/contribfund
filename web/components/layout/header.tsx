@@ -1,11 +1,13 @@
 "use client";
 
-import { Moon, Plus, Sun, Wallet } from "lucide-react";
+import { useInbox } from "@/app/notifications/inbox";
+import { Bell, Moon, Plus, Sun, Wallet } from "lucide-react";
 import Link from "next/link";
 import { useTheme } from "next-themes";
 import { Button } from "@/components/ui/button";
 
 export function Header() {
+  const { page, error } = useInbox();
   const { resolvedTheme, setTheme } = useTheme();
   return (
     <header className="flex h-18 items-center justify-between border-b px-4 sm:px-8 lg:px-14">
@@ -33,6 +35,16 @@ export function Header() {
         >
           <Wallet size={19} />
           <span className="hidden sm:inline">钱包设置</span>
+        </Link>
+        <Link href="/notifications" className="relative grid size-9 place-items-center"
+          aria-label={page ? "通知中心，未读 " + page.unread : error && error !== "login" ? "通知读取失败" : "通知中心"}>
+          <Bell size={19} />
+          {page && page.unread > 0 && (
+            <span className="absolute -right-1 top-0 rounded-full bg-foreground px-1 text-xs text-background">
+              {page.unread > 99 ? "99+" : page.unread}
+            </span>
+          )}
+          {error && error !== "login" && <span className="absolute right-0 top-0 text-xs">!</span>}
         </Link>
         <Button
           variant="ghost"

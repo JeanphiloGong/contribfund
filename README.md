@@ -56,6 +56,29 @@ Database tests skip without their dedicated connection strings. Use three separa
 
 For the local API, apply all three migrations in order to a separate database and set `DATABASE_URL`, the Gitea OAuth settings in `cmd/api/main.go` and `WEB_ORIGIN` (scheme, host and optional port, no trailing slash). Run `go run ./cmd/api` behind a same-origin HTTPS endpoint for the secure session cookie.
 
+### Notification inbox
+
+From `backend/`, apply the notification migration once to a local database
+that already has the identity, wallet and project tables (000002–000005).
+
+```bash
+psql -X "$DATABASE_URL" -v ON_ERROR_STOP=1 -1 -f migrations/000016_notifications.sql
+```
+
+Open `/notifications` from the bell in the web app. The bell counts all
+unread messages. Category counts reflect the selected project. Bulk reads
+apply to the selected project and category through the newest message shown
+when the list was loaded.
+
+Business services deliver messages with `notification.Insert` in their own
+database transaction. Use a stable event key per recipient, including the
+project or contract identity and the reason for the notification. No sample
+messages are generated at startup.
+
+For integration tests, apply the same migrations to a disposable database
+and set `NOTIFICATION_TEST_DATABASE_URL` to its connection string. Run
+`go test -race -count=1 ./internal/notification ./internal/http/notification`.
+
 ### Finalized project events
 
 From `backend/`, use a service database with migrations 000002 through 000005.

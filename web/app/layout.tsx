@@ -1,3 +1,4 @@
+import { InboxProvider } from "./notifications/inbox";
 import type { ReactNode } from "react";
 import { ThemeProvider } from "next-themes";
 import { Header } from "@/components/layout/header";
@@ -10,8 +11,10 @@ export default function Layout({ children }: { children: ReactNode }) {
     <html lang="zh-CN" suppressHydrationWarning>
       <body>
         <ThemeProvider attribute="class" defaultTheme="system" enableSystem disableTransitionOnChange>
-          <Header />
-          <main>{children}</main>
+          <InboxProvider>
+            <Header />
+            <main>{children}</main>
+          </InboxProvider>
         </ThemeProvider>
       </body>
     </html>

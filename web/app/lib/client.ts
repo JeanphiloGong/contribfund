@@ -7,6 +7,30 @@ declare global {
   interface Window { ethereum?: EIP1193Provider }
 }
 
+export const categories = {
+  collaboration: "项目协作", contribution: "贡献奖励", governance: "项目治理",
+  market: "交易市场", asset: "资产与财务", system: "系统通知",
+};
+
+export type InboxPage = {
+  byCategory: Partial<Record<keyof typeof categories, number>>;
+  projects: { id: string; label: string }[];
+  userId: string;
+  unread: number;
+  through: string | null;
+  next: string | null;
+  items: {
+    id: string;
+    category: keyof typeof categories;
+    projectId: string | null;
+    kind: string;
+    resource: string;
+    summary: string;
+    createdAt: string;
+    readAt: string | null;
+  }[];
+};
+
 export type Me = {
   user: { userId: string; giteaUserId: string; giteaLogin: string };
   walletBinding: { chainId: number; walletAddress: Address; verifiedAt: string } | null;
@@ -51,6 +75,9 @@ export async function wallet(expected?: Address) {
 }
 
 const errors: Record<string, string> = {
+  NOTIFICATION_NOT_FOUND: "通知已失效或账户已变更，请刷新。",
+  INVALID_NOTIFICATION: "请刷新后重新选择通知。",
+  INVALID_FILTER: "筛选条件无效，请重新打开通知中心。",
   PROJECT_NAME_TAKEN: "此仓库名已被占用，请更换名称。",
   IDEMPOTENCY_KEY_REUSED: "请求键与原提交不符，请核对已有项目。",
   PROJECT_NOT_FOUND: "项目不存在或当前账户无权访问。",
