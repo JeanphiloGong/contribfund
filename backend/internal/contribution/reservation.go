@@ -39,6 +39,9 @@ func ShareOwner(ctx context.Context, c *ethclient.Client, token common.Address) 
 }
 
 func ReserveData(id uuid.UUID, recipient common.Address, amount *big.Int) ([]byte, error) {
+	if recipient == (common.Address{}) || amount == nil || amount.Sign() <= 0 {
+		return nil, errors.New("invalid reservation")
+	}
 	if reserveABIErr != nil {
 		return nil, reserveABIErr
 	}

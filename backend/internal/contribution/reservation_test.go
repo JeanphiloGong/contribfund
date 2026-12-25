@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math/big"
+	"os"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -129,4 +130,72 @@ func TestFinalReservation(t *testing.T) {
 	check("wrong event amount", false, ErrWrongReservation)
 	receipt.Logs = []*types.Log{}
 	check("missing event", false, ErrWrongReservation)
+}
+
+func TestReserveDataRejectsInvalidInput(t *testing.T) {
+	id := uuid.New()
+	for name, tc := range map[string]struct {
+		recipient common.Address
+		amount    *big.Int
+	}{
+		"zero recipient":  {common.Address{}, big.NewInt(1)},
+		"nil amount":      {common.HexToAddress("0xa"), nil},
+		"zero amount":     {common.HexToAddress("0xa"), new(big.Int)},
+		"negative amount": {common.HexToAddress("0xa"), big.NewInt(-1)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := ReserveData(id, tc.recipient, tc.amount); err == nil {
+				t.Fatal("expected invalid reservation")
+			}
+		})
+	}
+}
+
+func TestFinalReservationIntegration(t *testing.T) {
+	rpcURL := os.Getenv("RESERVATION_RPC_URL")
+	hashText := os.Getenv("RESERVATION_HASH")
+	if rpcURL == "" || hashText == "" {
+		t.Skip("set RESERVATION_RPC_URL and RESERVATION_HASH for the Anvil replay")
+	}
+	client, err := ethclient.Dial(rpcURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	id := uuid.MustParse(os.Getenv("RESERVATION_ID"))
+	recipient := common.HexToAddress(os.Getenv("RESERVATION_RECIPIENT"))
+	amount, ok := new(big.Int).SetString(os.Getenv("RESERVATION_AMOUNT"), 10)
+	if !ok {
+		t.Fatal("invalid amount")
+	}
+	data, err := ReserveData(id, recipient, amount)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := common.HexToHash(hashText)
+	owner := common.HexToAddress(os.Getenv("RESERVATION_OWNER"))
+	token := common.HexToAddress(os.Getenv("RESERVATION_TOKEN"))
+	gotOwner, err := ShareOwner(t.Context(), client, token)
+	if err != nil || gotOwner != owner {
+		t.Fatalf("unexpected share owner: %s %v", gotOwner, err)
+	}
+	okFinal, err := FinalReservation(t.Context(), client, hash, owner, token, data)
+	if err != nil || !okFinal {
+		t.Fatalf("expected final reservation, ok=%t err=%v", okFinal, err)
+	}
+	other := common.HexToAddress("0x000000000000000000000000000000000000000b")
+	wrong, err := ReserveData(id, other, amount)
+	if err != nil {
+		t.Fatal(err)
+	}
+	okFinal, err = FinalReservation(t.Context(), client, hash, owner, token, wrong)
+	if okFinal || !errors.Is(err, ErrWrongReservation) {
+		t.Fatalf("expected recipient mismatch, ok=%t err=%v", okFinal, err)
+	}
+
+	okFinal, err = FinalReservation(t.Context(), client, common.Hash{}, owner, token, data)
+	if okFinal || err != nil {
+		t.Fatalf("unknown transaction should remain pending, ok=%t err=%v", okFinal, err)
+	}
 }
