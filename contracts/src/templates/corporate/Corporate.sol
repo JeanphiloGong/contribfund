@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.24;
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {Checkpoints} from "@openzeppelin/contracts/utils/structs/Checkpoints.sol";
 import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
@@ -9,7 +12,9 @@ import {ContribShare} from "../../sdk/ContribShare.sol";
 import {ContribRewardShare} from "../../sdk/ContribRewardShare.sol";
 import {CorporateTreasury} from "./CorporateTreasury.sol";
 
-contract Corporate is ContribRewardShare {
+contract Corporate is ContribRewardShare, ReentrancyGuard {
+    using SafeERC20 for IERC20;
+
     error InvalidInput();
     CorporateTreasury public immutable treasury;
     IERC20 public immutable settlementToken;
@@ -160,9 +165,39 @@ contract Corporate is ContribRewardShare {
     event Voted(uint256 indexed id, address indexed voter, bool support, uint256 weight);
     event Reallocated(uint256 indexed id, Pool source, Pool target, uint256 amount);
 
+    struct RoundTerms {
+        uint256 number;
+        uint256 units;
+        uint256 unitPrice;
+        uint256 end;
+    }
+
+    mapping(uint256 => RoundTerms) public roundTerms;
+    uint256 public round;
+    uint256 public roundLeft;
+    uint256 public price;
+    uint256 public closes;
+
+    event RoundProposed(
+        uint256 indexed id,
+        uint256 indexed number,
+        uint256 units,
+        uint256 unitPrice,
+        uint256 end,
+        uint48 height,
+        uint256 voteEnd
+    );
+    event Offered(uint256 indexed round, uint256 units, uint256 price, uint256 closes);
+
+    event Subscribed(
+        uint256 indexed round, address indexed investor, uint256 units, uint256 amount
+    );
+
     function availableQuota(Pool source) public view returns (uint256) {
         if (source == Pool.Rewards) return remainingRewards - lockedRewards;
-        if (source == Pool.Funding) return remainingFunding;
+        if (source == Pool.Funding) {
+            return remainingFunding - (block.timestamp < closes ? roundLeft : 0);
+        }
         return unallocated;
     }
 
@@ -199,8 +234,14 @@ contract Corporate is ContribRewardShare {
             p.closes == 0 || p.executed || block.timestamp < p.closes + 1 days
                 || p.yes * 3 < outstandingAt(p.height) * 2
         ) revert InvalidInput();
-        if (p.amount > availableQuota(p.source)) revert InsufficientAllocation();
         p.executed = true;
+        // Only financing proposals have a nonzero round number.
+        RoundTerms storage terms = roundTerms[id];
+        if (terms.number != 0) {
+            _openRound(terms);
+            return;
+        }
+        if (p.amount > availableQuota(p.source)) revert InsufficientAllocation();
         if (p.source == Pool.Rewards) remainingRewards -= p.amount;
         else if (p.source == Pool.Funding) remainingFunding -= p.amount;
         else unallocated -= p.amount;
@@ -208,5 +249,61 @@ contract Corporate is ContribRewardShare {
         else if (p.target == Pool.Funding) remainingFunding += p.amount;
         else unallocated += p.amount;
         emit Reallocated(id, p.source, p.target, p.amount);
+    }
+
+    function proposeRound(uint256 units, uint256 unitPrice, uint256 end)
+        external
+        onlyOwner
+        returns (uint256 id)
+    {
+        uint48 height = SafeCast.toUint48(block.number - 1);
+        uint256 voteEnd = block.timestamp + 1 days;
+        if (
+            units == 0 || units > remainingFunding || unitPrice == 0 || end <= voteEnd + 1 days
+                || outstandingAt(height) == 0 || (block.timestamp < closes && roundLeft != 0)
+        ) revert InvalidInput();
+
+        id = ++changeCount;
+        changes[id].height = height;
+        changes[id].closes = voteEnd;
+        roundTerms[id] = RoundTerms(round + 1, units, unitPrice, end);
+        emit RoundProposed(id, round + 1, units, unitPrice, end, height, voteEnd);
+    }
+
+    function _openRound(RoundTerms storage terms) private {
+        if (
+            terms.number != round + 1 || block.timestamp >= terms.end
+                || terms.units > remainingFunding || (block.timestamp < closes && roundLeft != 0)
+        ) revert InvalidInput();
+        round = terms.number;
+        roundLeft = terms.units;
+        price = terms.unitPrice;
+        closes = terms.end;
+        emit Offered(round, roundLeft, price, closes);
+    }
+
+    function subscribe(uint256 revision, uint256 units, uint256 maxCost, uint256 deadline)
+        external
+        nonReentrant
+    {
+        if (
+            revision != round || block.timestamp >= closes || block.timestamp >= deadline
+                || units == 0 || units > roundLeft
+        ) revert InvalidInput();
+
+        // Price is quoted per whole share; round fractional payments up to the smallest unit.
+        uint256 due = Math.mulDiv(units, price, 1e6, Math.Rounding.Ceil);
+        if (due > maxCost) revert InvalidInput();
+
+        roundLeft -= units;
+        remainingFunding -= units;
+        uint256 beforeBalance = settlementToken.balanceOf(address(treasury));
+        settlementToken.safeTransferFrom(msg.sender, address(treasury), due);
+        if (settlementToken.balanceOf(address(treasury)) != beforeBalance + due) {
+            revert InvalidInput();
+        }
+
+        _issue(msg.sender, units);
+        emit Subscribed(revision, msg.sender, units, due);
     }
 }
