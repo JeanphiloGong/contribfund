@@ -13,6 +13,7 @@ import (
 )
 
 type mergeCheck struct {
+	Base      string `json:"-"`
 	Head      string `json:"headSha"`
 	Author    int64  `json:"authorId"`
 	Mergeable bool   `json:"mergeable"`
@@ -50,6 +51,7 @@ func (h Handler) inspectMerge(ctx context.Context, p projectRecord, n int64, hea
 		pr.State != "open" || pr.Merged || pr.Head.SHA != head {
 		return c, nil
 	}
+	c.Base = repo.DefaultBranch
 	c.Head, c.Author, c.Mergeable = head, pr.Author.ID, pr.Mergeable && !pr.Draft
 	var branch struct {
 		Name     string   `json:"name"`

@@ -10,7 +10,6 @@ import (
 
 	"github.com/JeanphiloGong/contribfund/internal/contribution"
 	identityhttp "github.com/JeanphiloGong/contribfund/internal/http/identity"
-	"github.com/JeanphiloGong/contribfund/internal/integration/gitea"
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
@@ -32,53 +31,88 @@ func (h Handler) reservationSigner(ctx context.Context, token common.Address) (c
 	return owner, nil
 }
 
+func (h Handler) authorizeLock(ctx context.Context, tx pgx.Tx, p projectRecord, uid string, id uuid.UUID, n int64, head, to string, amount *big.Int) (common.Address, common.Address, []byte, error) {
+	token := common.HexToAddress(*p.Address)
+	signer, err := h.reservationSigner(ctx, token)
+	if err != nil {
+		return common.Address{}, token, nil, err
+	}
+	data, err := contribution.ReserveData(id, common.HexToAddress(to), amount)
+	return signer, token, data, err
+}
+
+type approval struct {
+	id                               uuid.UUID
+	project                          projectRecord
+	number, author, repo             int64
+	reviewer, login, head, base      string
+	token, recipient, amount, reason string
+	status, signer, target           string
+	pending, hash, note              string
+	data                             []byte
+	enabled, started                 bool
+}
+
+// The PR and reviewer are always selected by the server.
+func (h Handler) approval(ctx context.Context, project uuid.UUID, n int64, reviewer string) (approval, error) {
+	var a approval
+	p := &a.project
+	err := h.Pool.QueryRow(ctx, `SELECT d.decision_id,p.project_id::text,p.owner_id::text,p.gitea_owner,p.name,
+ p.gitea_repository_id,c.contract_address,d.pr_number,d.recipient_id,d.reviewer_id::text,u.gitea_login,d.head_sha,
+ coalesce(d.approved_repo,0),coalesce(d.approved_base,''),coalesce(d.approved_token,''),
+ coalesce(d.recipient,''),d.amount::text,d.reason,d.status,coalesce(d.signer,''),coalesce(d.call_target,''),
+ d.call_data,coalesce(d.pending_hash,''),coalesce(d.reserve_tx_hash,''),d.merge_note,d.auto_merge,d.signing_started
+ FROM reward_decisions d JOIN projects p USING(project_id) JOIN project_contracts c USING(project_id)
+ JOIN users u ON u.user_id=d.reviewer_id
+ WHERE d.project_id=$1 AND d.pr_number=$2 AND d.reviewer_id=$3 AND d.status<>'cancelled'`, project, n, reviewer).Scan(
+		&a.id, &p.ID, &p.OwnerID, &p.Owner, &p.Name, &p.Repository, &p.Address, &a.number, &a.author, &a.reviewer, &a.login, &a.head,
+		&a.repo, &a.base, &a.token, &a.recipient, &a.amount, &a.reason, &a.status, &a.signer, &a.target,
+		&a.data, &a.pending, &a.hash, &a.note, &a.enabled, &a.started)
+	return a, err
+}
+
 func (h Handler) Reservation(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	u, _ := identityhttp.AuthenticatedUserFromContext(ctx)
-	project, projectErr := uuid.Parse(chi.URLParam(r, "project_id"))
+	project, e := uuid.Parse(chi.URLParam(r, "project_id"))
 	n, err := strconv.ParseInt(chi.URLParam(r, "pr"), 10, 64)
-	if projectErr != nil || err != nil || n < 1 {
+	if e != nil || err != nil || n < 1 {
 		fail(w, 400, "INVALID_PULL_REQUEST")
 		return
 	}
 	var in struct {
 		DecisionID string  `json:"decisionId"`
 		TxHash     *string `json:"txHash"`
+		Revoke     bool    `json:"revoke"`
 	}
 	write := r.Method == http.MethodPost
 	if write {
 		if !h.input(w, r, &in) {
 			return
 		}
-		if in.DecisionID == "" {
+		if in.DecisionID == "" || in.Revoke && in.TxHash != nil {
 			fail(w, 422, "INVALID_DECISION")
 			return
 		}
 	} else {
 		in.DecisionID = r.URL.Query().Get("decisionId")
 	}
-	var requested *uuid.UUID
-	if in.DecisionID != "" {
-		parsed, err := uuid.Parse(in.DecisionID)
-		if err != nil {
-			fail(w, 422, "INVALID_DECISION")
+	a, err := h.approval(ctx, project, n, u.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		if write || in.DecisionID != "" {
+			fail(w, 404, "DECISION_NOT_FOUND")
 			return
 		}
-		requested = &parsed
-	}
-	var p projectRecord
-	var id uuid.UUID
-	var head, reason, amount, recipient, hash, status string
-	var author int64
-	err = h.Pool.QueryRow(ctx, `SELECT p.owner_id::text,p.gitea_owner,p.name,p.gitea_repository_id,c.contract_address,
-            d.decision_id,d.head_sha,d.reason,d.amount::text,coalesce(d.recipient,''),coalesce(d.reserve_tx_hash,''),
-            d.status,d.recipient_id
-        FROM reward_decisions d JOIN projects p USING(project_id) JOIN project_contracts c USING(project_id)
-        WHERE d.project_id=$1 AND d.pr_number=$2 AND d.status<>'cancelled'
-          AND d.reviewer_id=$3 AND ($4::uuid IS NULL OR d.decision_id=$4)`, project, n, u.ID, requested).Scan(
-		&p.OwnerID, &p.Owner, &p.Name, &p.Repository, &p.Address, &id, &head, &reason, &amount, &recipient, &hash, &status, &author)
-	if errors.Is(err, pgx.ErrNoRows) {
+		var occupied bool
+		if err = h.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM reward_decisions WHERE project_id=$1 AND pr_number=$2 AND status<>'cancelled')`, project, n).Scan(&occupied); err != nil {
+			internal(w, err)
+			return
+		}
+		if occupied {
+			fail(w, 409, "DECISION_EXISTS")
+			return
+		}
 		fail(w, 404, "DECISION_NOT_FOUND")
 		return
 	}
@@ -86,119 +120,78 @@ func (h Handler) Reservation(w http.ResponseWriter, r *http.Request) {
 		internal(w, err)
 		return
 	}
-	if p.Repository == nil || p.Address == nil {
-		fail(w, 409, "PROJECT_NOT_READY")
+	if in.DecisionID != "" && in.DecisionID != a.id.String() {
+		fail(w, 404, "DECISION_NOT_FOUND")
 		return
-	}
-	token := common.HexToAddress(*p.Address)
-	var owner common.Address
-	canSign := false
-	if status == "reserving" && amount != "0" && u.ID == p.OwnerID {
-		owner, err = h.reservationSigner(ctx, token)
-		if err != nil {
-			fail(w, 502, "CHAIN_UNAVAILABLE")
-			return
-		}
-		canSign = owner != (common.Address{})
 	}
 	if !write {
-		merged := false
-		if status == "merging" {
-			var pr gitea.PullRequest
-			path := gitea.RepositoryAPIPath(p.Owner, p.Name) + "/pulls/" + strconv.FormatInt(n, 10)
-			if h.Git.DoRequest(ctx, http.MethodGet, path, u.GiteaLogin, nil, &pr) != nil {
-				fail(w, 502, "GITEA_UNAVAILABLE")
-				return
-			}
-			merged = pr.Merged && pr.Number == n && pr.Base.Repo.ID == *p.Repository && pr.Author.ID == author && pr.Head.SHA == head
-		}
-		send(w, 200, map[string]any{"decisionId": id, "headSha": head, "reward": map[string]string{"amount": amount, "reason": reason},
-			"status": status, "recipient": recipient, "token": token, "canSign": canSign, "txHash": hash, "merged": merged})
-		return
-	}
-	if !canSign {
-		fail(w, 403, "REWARD_NOT_AUTHORIZED")
-		return
-	}
-	units, _ := new(big.Int).SetString(amount, 10)
-	to := common.HexToAddress(recipient)
-	data, err := contribution.ReserveData(id, to, units)
-	if err != nil {
-		internal(w, err)
-		return
-	}
-	if in.TxHash == nil {
-		if hash != "" {
-			fail(w, 409, "LOCK_ALREADY_RECORDED")
-			return
-		}
-		check, err := h.inspectMerge(ctx, p, n, head, u.GiteaLogin)
-		if err != nil {
-			fail(w, 502, "GITEA_UNAVAILABLE")
-			return
-		}
-		if check.Author != author || check.Head != head {
-			fail(w, 409, "REVIEW_STALE")
-			return
-		}
-		if !check.ready() {
-			fail(w, 409, "MERGE_BLOCKED")
-			return
-		}
-		var active bool
-		err = h.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM users JOIN wallet_bindings USING(user_id)
-            WHERE gitea_user_id=$1 AND wallet_address=$2 AND revoked_at IS NULL AND chain_id=44005)`, author, recipient).Scan(&active)
+		var payout string
+		var count int
+		err = h.Pool.QueryRow(ctx, `SELECT count(*),coalesce((array_agg(tx_hash ORDER BY created_at DESC))[1],'')
+     FROM reward_attempts WHERE decision_id=$1`, a.id).Scan(&count, &payout)
 		if err != nil {
 			internal(w, err)
 			return
 		}
-		if !active {
-			fail(w, 409, "WALLET_CHANGED")
+		send(w, 200, map[string]any{"decisionId": a.id, "headSha": a.head, "reward": map[string]string{"amount": a.amount, "reason": a.reason},
+			"status": a.status, "token": a.token, "recipient": a.recipient, "txHash": a.hash, "pendingHash": a.pending,
+			"autoMerge": a.enabled, "signingStarted": a.started, "note": a.note, "payoutHash": payout, "attempts": count,
+			"signer": a.signer, "target": a.target})
+		return
+	}
+	if a.status != "reserving" {
+		fail(w, 409, "DECISION_CHANGED")
+		return
+	}
+	if in.Revoke {
+		tag, err := h.Pool.Exec(ctx, `UPDATE reward_decisions SET auto_merge=false,merge_note='revoked'
+     WHERE decision_id=$1 AND status='reserving' AND auto_merge`, a.id)
+		if err != nil {
+			internal(w, err)
 			return
 		}
-		if _, err = h.Chain.RPC.CallContract(ctx, ethereum.CallMsg{From: owner, To: &token, Data: data}, nil); err != nil {
-			fail(w, 409, "RESERVE_SIMULATION_FAILED")
+		if tag.RowsAffected() != 1 {
+			fail(w, 409, "DECISION_CHANGED")
 			return
 		}
-		send(w, 200, map[string]any{"from": owner, "to": token, "data": hexutil.Encode(data)})
+		send(w, 200, map[string]bool{"revoked": true})
 		return
 	}
-	var tx common.Hash
-	if tx.UnmarshalText([]byte(*in.TxHash)) != nil {
-		fail(w, 422, "INVALID_TX_HASH")
-		return
-	}
-	if hash != "" && hash != tx.Hex() {
-		fail(w, 409, "LOCK_ALREADY_RECORDED")
-		return
-	}
-	// An already broadcast lock must be checked even if CI has since failed.
-	final, err := contribution.FinalReservation(ctx, h.Chain.RPC, tx, owner, token, data)
-	switch {
-	case errors.Is(err, contribution.ErrReverted):
-		fail(w, 409, "LOCK_REVERTED")
-		return
-	case errors.Is(err, contribution.ErrWrongReservation):
-		fail(w, 409, "TRANSACTION_MISMATCH")
-		return
-	case err != nil:
-		fail(w, 502, "CHAIN_UNAVAILABLE")
-		return
-	case !final:
+	if in.TxHash != nil {
+		var hash common.Hash
+		if hash.UnmarshalText([]byte(*in.TxHash)) != nil || hash == (common.Hash{}) {
+			fail(w, 422, "INVALID_TX_HASH")
+			return
+		}
+		tag, err := h.Pool.Exec(ctx, `UPDATE reward_decisions SET pending_hash=$2 WHERE decision_id=$1
+    AND signing_started AND status='reserving' AND reserve_tx_hash IS NULL AND (pending_hash IS NULL OR pending_hash=$2)`, a.id, hash.Hex())
+		if err != nil {
+			internal(w, err)
+			return
+		}
+		if tag.RowsAffected() != 1 {
+			fail(w, 409, "DECISION_CHANGED")
+			return
+		}
 		send(w, 202, map[string]bool{"recorded": false})
 		return
 	}
-	locked, err := h.checkRewardLock(ctx, token, id, to, units)
+	if !a.enabled || a.started || a.pending != "" || a.hash != "" {
+		fail(w, 409, "DECISION_CHANGED")
+		return
+	}
+	if reason := h.checkApproval(ctx, a); reason != "" {
+		fail(w, 409, reason)
+		return
+	}
+	target := common.HexToAddress(a.target)
+	_, err = h.Chain.RPC.CallContract(ctx, ethereum.CallMsg{From: common.HexToAddress(a.signer), To: &target, Data: a.data}, nil)
 	if err != nil {
-		fail(w, 502, "CHAIN_UNAVAILABLE")
+		fail(w, 409, "RESERVE_SIMULATION_FAILED")
 		return
 	}
-	if !locked {
-		fail(w, 409, "LOCK_NOT_CONFIRMED")
-		return
-	}
-	tag, err := h.Pool.Exec(ctx, `UPDATE reward_decisions SET reserve_tx_hash=$2 WHERE decision_id=$1
-        AND status='reserving' AND (reserve_tx_hash IS NULL OR reserve_tx_hash=$2)`, id, tx.Hex())
+	tag, err := h.Pool.Exec(ctx, `UPDATE reward_decisions SET signing_started=true WHERE decision_id=$1
+    AND status='reserving' AND auto_merge AND NOT signing_started AND pending_hash IS NULL AND reserve_tx_hash IS NULL`, a.id)
 	if err != nil {
 		internal(w, err)
 		return
@@ -207,5 +200,5 @@ func (h Handler) Reservation(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, "DECISION_CHANGED")
 		return
 	}
-	send(w, 200, map[string]bool{"recorded": true})
+	send(w, 200, map[string]any{"from": a.signer, "to": a.target, "data": hexutil.Encode(a.data)})
 }

@@ -130,6 +130,11 @@ func run() error {
 	routes.With(required).Post("/api/v1/projects/{project_id}/pulls/{pr}/reservation", projects.Reservation)
 	workerCtx, stopWorker := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	done := make(chan struct{})
+	mergeDone := make(chan struct{})
+	go func() {
+		defer close(mergeDone)
+		projects.RunMerges(workerCtx)
+	}()
 	go func() {
 		defer close(done)
 		(creation.Worker{Pool: pool, Git: gitClient, Chain: chain}).Run(workerCtx)
@@ -144,6 +149,7 @@ func run() error {
 	err = server.ListenAndServe()
 	stopWorker()
 	<-done
+	<-mergeDone
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}

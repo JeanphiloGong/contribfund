@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 
 	identityhttp "github.com/JeanphiloGong/contribfund/internal/http/identity"
 	"github.com/JeanphiloGong/contribfund/internal/integration/gitea"
@@ -55,9 +54,9 @@ func (h Handler) MergePull(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		DecisionID string `json:"decisionId"`
-		HeadSHA    string `json:"headSha"`
-		Reward     struct{ Amount, Reason string }
+		AutoMerge bool   `json:"autoMerge"`
+		HeadSHA   string `json:"headSha"`
+		Reward    struct{ Amount, Reason string }
 	}
 	if !h.input(w, r, &in) {
 		return
@@ -65,7 +64,7 @@ func (h Handler) MergePull(w http.ResponseWriter, r *http.Request) {
 	n, err := strconv.ParseInt(chi.URLParam(r, "pr"), 10, 64)
 	amount, valid := new(big.Int).SetString(in.Reward.Amount, 10)
 	if err != nil || n < 1 || !valid || amount.Sign() < 0 || amount.BitLen() > 256 ||
-		amount.String() != in.Reward.Amount || in.HeadSHA == "" || strings.TrimSpace(in.Reward.Reason) == "" {
+		amount.String() != in.Reward.Amount || in.AutoMerge != (amount.Sign() > 0) || in.HeadSHA == "" || strings.TrimSpace(in.Reward.Reason) == "" {
 		fail(w, 422, "INVALID_DECISION")
 		return
 	}
@@ -90,19 +89,6 @@ func (h Handler) MergePull(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, "MERGE_BLOCKED")
 		return
 	}
-	if amount.Sign() > 0 {
-		readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		signer, err := h.reservationSigner(readCtx, common.HexToAddress(*p.Address))
-		cancel()
-		if err != nil {
-			fail(w, 502, "CHAIN_UNAVAILABLE")
-			return
-		}
-		if signer == (common.Address{}) {
-			fail(w, 403, "REWARD_NOT_AUTHORIZED")
-			return
-		}
-	}
 	tx, err := h.Pool.Begin(ctx)
 	if err != nil {
 		internal(w, err)
@@ -122,53 +108,38 @@ func (h Handler) MergePull(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	var id uuid.UUID
+	id := uuid.New()
 	status := "merging"
-	if in.DecisionID == "" {
-		id = uuid.New()
-		if amount.Sign() > 0 {
-			status = "reserving"
-		}
-		tag, err := tx.Exec(ctx, `INSERT INTO reward_decisions
-            (decision_id,project_id,pr_number,head_sha,reviewer_id,recipient_id,recipient,amount,reason,status)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8::text::numeric,$9,$10) ON CONFLICT DO NOTHING`,
-			id, p.ID, n, in.HeadSHA, user.ID, check.Author, recipient, in.Reward.Amount, in.Reward.Reason, status)
-		if err != nil {
-			internal(w, err)
-			return
-		}
-		if tag.RowsAffected() != 1 {
-			fail(w, 409, "DECISION_EXISTS")
-			return
-		}
-	} else {
-		id, err = uuid.Parse(in.DecisionID)
-		if err != nil || recipient == nil {
-			fail(w, 422, "INVALID_DECISION")
-			return
-		}
-		tag, err := tx.Exec(ctx, `UPDATE reward_decisions SET status='merging'
-            WHERE decision_id=$1 AND project_id=$2 AND pr_number=$3 AND head_sha=$4
-            AND reviewer_id=$5 AND recipient_id=$6 AND recipient=$7 AND amount=$8::text::numeric
-            AND reason=$9 AND status='reserving' AND reserve_tx_hash IS NOT NULL`,
-			id, p.ID, n, in.HeadSHA, user.ID, check.Author, *recipient, in.Reward.Amount, in.Reward.Reason)
-		if err != nil {
-			internal(w, err)
-			return
-		}
-		if tag.RowsAffected() != 1 {
-			fail(w, 409, "DECISION_NOT_READY")
-			return
-		}
-		readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-		locked, err := h.checkRewardLock(readCtx, common.HexToAddress(*p.Address), id, common.HexToAddress(*recipient), amount)
+	if amount.Sign() > 0 {
+		status = "reserving"
+	}
+	tag, err := tx.Exec(ctx, `INSERT INTO reward_decisions
+ (decision_id,project_id,pr_number,head_sha,reviewer_id,recipient_id,recipient,amount,reason,status,
+ approved_repo,approved_base,approved_token)
+ VALUES ($1,$2,$3,$4,$5,$6,$7,$8::text::numeric,$9,$10,$11,$12,$13)
+ ON CONFLICT DO NOTHING`, id, p.ID, n, in.HeadSHA, user.ID, check.Author, recipient, in.Reward.Amount, in.Reward.Reason, status, *p.Repository, check.Base, *p.Address)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	if tag.RowsAffected() != 1 {
+		fail(w, 409, "DECISION_EXISTS")
+		return
+	}
+	if in.AutoMerge {
+		signer, target, data, err := h.authorizeLock(ctx, tx, p, user.ID, id, n, check.Head, *recipient, amount)
 		if err != nil {
 			fail(w, 502, "CHAIN_UNAVAILABLE")
 			return
 		}
-		if !locked {
-			fail(w, 409, "LOCK_NOT_CONFIRMED")
+		if signer == (common.Address{}) {
+			fail(w, 403, "REWARD_NOT_AUTHORIZED")
+			return
+		}
+		_, err = tx.Exec(ctx, `UPDATE reward_decisions SET signer=$2,call_target=$3,call_data=$4,auto_merge=true
+     WHERE decision_id=$1`, id, signer.Hex(), target.Hex(), data)
+		if err != nil {
+			internal(w, err)
 			return
 		}
 	}
