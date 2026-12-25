@@ -65,7 +65,9 @@ func (c Client) DoRequest(ctx context.Context, method, apiPath, sudoUser string,
 	if err != nil {
 		return err
 	}
-	request.Header.Set("Authorization", "token "+c.Token)
+	if c.Token != "" {
+		request.Header.Set("Authorization", "token "+c.Token)
+	}
 	request.Header.Set("Content-Type", "application/json")
 	if sudoUser != "" {
 		request.Header.Set("Sudo", sudoUser)

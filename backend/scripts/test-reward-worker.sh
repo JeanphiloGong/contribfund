@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+# Replay the single-pass reward worker with PostgreSQL, Anvil and a local Gitea fixture.
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")/.."
+export PATH="$(pg_config --bindir):$PATH"
+unset PGHOSTADDR PGUSER PGSERVICE PGPORT GITEA_READ_TOKEN
+(cd ../contracts && forge build --offline --quiet)
+LAB_DIR=$(mktemp -d)
+export LAB_DIR
+export LAB_DB="host=$LAB_DIR dbname=postgres"
+cleanup_lab() {
+    for pid in "$node" "$fixture"; do
+        if [[ -n $pid ]]; then
+            kill "$pid" 2>/dev/null || true
+            wait "$pid" || true
+        fi
+    done
+    if [[ -f $LAB_DIR/db/postmaster.pid ]]; then
+        pg_ctl -D "$LAB_DIR/db" -m fast stop >/dev/null
+    fi
+    find "$LAB_DIR" -depth -delete
+}
+node=
+fixture=
+trap cleanup_lab EXIT
+anvil --chain-id 44005 --host 127.0.0.1 --port 0 --mnemonic-random \
+    --config-out "$LAB_DIR/accounts" > "$LAB_DIR/anvil.log" &
+node=$!
+initdb -D "$LAB_DIR/db" -A trust --no-locale -E UTF8 >/dev/null
+pg_ctl -D "$LAB_DIR/db" -l "$LAB_DIR/postgres.log" -o "-k $LAB_DIR -h ''" start >/dev/null
+lab_sql() { psql -XqAt -v ON_ERROR_STOP=1 "$LAB_DB" "$@"; }
+for migration in migrations/00000[2-7]_*.sql; do lab_sql -f "$migration"; done
+
+endpoint=$(awk '/^Listening on 127[.]0[.]0[.]1:/ {print $3; exit}' "$LAB_DIR/anvil.log")
+export ETH_RPC_URL="http://${endpoint:?Anvil failed to start}"
+owner=$(jq -r '.available_accounts[0]' "$LAB_DIR/accounts")
+author=$(jq -r '.available_accounts[1]' "$LAB_DIR/accounts")
+deploy_contract() {
+    (cd ../contracts && forge create --offline --unlocked --from "$owner" --broadcast --json "$@") |
+        jq -er .deployedTo
+}
+asset=$(deploy_contract test/Lifecycle.t.sol:Asset)
+token=$(deploy_contract src/templates/corporate/Corporate.sol:Corporate --constructor-args jean/CF-Lab CFLAB "$asset" "$owner")
+send_to_token() { cast send --unlocked --from "$owner" "$token" "$@" --json | jq -er .transactionHash; }
+send_to_token 'configure((uint256,address,uint256,uint256,uint256,uint256))' \
+    "(1000000000,$owner,300000000,400000000,200000000,100000000)" >/dev/null
+send_to_token 'issueFounders()' >/dev/null
+
+export REWARD_KEY_FILE="$LAB_DIR/executor"
+executor=$(jq -er '.available_accounts[2]' "$LAB_DIR/accounts")
+jq -er '.private_keys[2] | sub("^0x";"")' "$LAB_DIR/accounts" > "$REWARD_KEY_FILE"
+send_to_token 'setRewardExecutor(address)' "$executor" >/dev/null
+decision=11111111-1111-4111-8111-111111111111
+lock=0x00000000000000000000000000000000${decision//-/}
+hash=$(send_to_token 'reserveReward(bytes32,address,uint256)' "$lock" "$author" 50000000)
+
+lab_sql -v token="$token" -v owner="$owner" -v author="$author" -v decision="$decision" -v hash="$hash" <<'SQL'
+INSERT INTO users(user_id,gitea_user_id,gitea_login,created_at,updated_at)
+VALUES(gen_random_uuid(),1,'jean',now(),now()) RETURNING user_id AS reviewer \gset
+INSERT INTO users(user_id,gitea_user_id,gitea_login,created_at,updated_at)
+VALUES(gen_random_uuid(),9,'alice',now(),now()) RETURNING user_id AS alice \gset
+INSERT INTO wallet_bindings(binding_id,user_id,chain_id,wallet_address,nonce_hash,verified_at,created_at)
+VALUES(gen_random_uuid(),:'alice',44005,:'author',repeat('a',64),now(),now());
+INSERT INTO projects(project_id,owner_id,gitea_owner,name,description,gitea_repository_id,idempotency_key,request_hash)
+VALUES(gen_random_uuid(),:'reviewer','jean','CF-Lab','',7,'key','hash') RETURNING project_id \gset
+INSERT INTO project_contracts(project_id,chain_id,token_symbol,initial_owner,status,
+    signed_transaction,deployment_tx_hash,contract_address)
+VALUES(:'project_id',44005,'CFLAB',:'owner','deployed','fixture','0x1',:'token');
+INSERT INTO reward_decisions(decision_id,project_id,pr_number,head_sha,reviewer_id,
+    recipient_id,recipient,amount,reason,status,reserve_tx_hash)
+VALUES(:'decision',:'project_id',18,repeat('a',40),:'reviewer',9,:'author',50000000,'fix','merging',:'hash');
+INSERT INTO reward_decisions(decision_id,project_id,pr_number,head_sha,reviewer_id,
+    recipient_id,amount,reason,status)
+SELECT gen_random_uuid(),:'project_id',n,repeat('a',40),:'reviewer',9,0,'review','merging'
+FROM unnest(ARRAY[17,19,20]) n;
+SQL
+
+# Serve only the repository, PRs and commits expected by this exercise.
+python3 - "$LAB_DIR/url" <<'PY' &
+import json, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+class Gitea(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if "Authorization" in self.headers:
+            return self.send_error(401)
+        root = "/api/v1/repos/jean/CF-Lab"
+        if self.path == root:
+            data = {"id": 7, "default_branch": "main"}
+        elif self.path.startswith(root + "/pulls/"):
+            n = int(self.path.split("/")[-1])
+            data = {"number": n, "merged": n != 19, "user": {"id": 9},
+                    "head": {"sha": ("d" if n == 20 else "a") * 40},
+                    "base": {"ref": "main", "repo": {"id": 7}},
+                    "merge_commit_sha": ("b" if n == 18 else "c") * 40}
+        elif self.path.startswith(root + "/git/commits/"):
+            data = {"sha": self.path.split("/")[-1]}
+        else:
+            return self.send_error(404)
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(json.dumps(data).encode())
+
+    def log_message(self, *args):
+        pass
+
+with HTTPServer(("127.0.0.1", 0), Gitea) as server:
+    Path(sys.argv[1]).write_text("http://127.0.0.1:%d" % server.server_port)
+    server.serve_forever()
+PY
+fixture=$!
+go build -o "$LAB_DIR/worker" ./cmd/reward-worker
+for _ in {1..50}; do
+    [[ -s $LAB_DIR/url ]] && break
+    sleep 0.1
+done
+export GITEA
+GITEA=$(cat "$LAB_DIR/url")
+check_round() {
+    "$LAB_DIR/worker" > "$LAB_DIR/round" 2>&1 || { cat "$LAB_DIR/round"; exit 1; }
+    grep -Fq "$decision $1" "$LAB_DIR/round" || { cat "$LAB_DIR/round"; exit 1; }
+    [[ $(lab_sql -c "SELECT string_agg(status,',' ORDER BY pr_number) FROM reward_decisions") == "no_reward,${2:-merged},merging,merging" ]]
+    [[ $(lab_sql -c 'SELECT count(*) FROM contributions') == 2 ]]
+    [[ $(lab_sql -c 'SELECT count(*) FROM reward_attempts') == 0 ]]
+    echo "PR 18: $1"
+}
+
+# A second process must leave every decision untouched while the session lock is held.
+lab_sql <<'SQL'
+SELECT pg_advisory_lock(44005,404);
+\! "$LAB_DIR/worker" > "$LAB_DIR/busy" 2>&1
+SQL
+grep -q 'reward worker already running' "$LAB_DIR/busy"
+[[ $(lab_sql -c 'SELECT count(*) FROM contributions') == 0 ]]
+
+cast rpc anvil_mine 0x80 >/dev/null
+check_round eligible
+check_round eligible
+lab_sql -c "UPDATE reward_decisions SET status='submitted' WHERE decision_id='$decision'"
+"$LAB_DIR/worker" > "$LAB_DIR/round" 2>&1
+if grep -Fq "$decision" "$LAB_DIR/round"; then
+    echo "Rechecked a submitted decision" >&2
+    exit 1
+fi
+lab_sql -c "UPDATE reward_decisions SET status='retry' WHERE decision_id='$decision'"
+check_round eligible retry
+lab_sql -c "UPDATE reward_decisions SET status='merged' WHERE decision_id='$decision'"
+lab_sql -c "UPDATE wallet_bindings SET revoked_at=now()"
+check_round 'paused: recipient binding changed'
+lab_sql -c "UPDATE wallet_bindings SET revoked_at=NULL"
+send_to_token 'setRewardExecutor(address)' "$(cast address-zero)" >/dev/null
+check_round 'paused: executor unavailable'
+cast rpc anvil_mine 0x80 >/dev/null
+send_to_token 'setRewardExecutor(address)' "$executor" >/dev/null
+check_round 'paused: executor unavailable'
+cast rpc anvil_mine 0x80 >/dev/null
+check_round eligible
+lab_sql -c "UPDATE contributions SET merge_sha=repeat('f',40) WHERE decision_id='$decision'"
+check_round 'paused: contribution mismatch'
+lab_sql -c "UPDATE contributions SET merge_sha=repeat('b',40) WHERE decision_id='$decision'"
+[[ $(cast call "$token" 'balanceOf(address)(uint256)' "$author") == 0 ]]
+[[ $(cast nonce "$executor") == 0 ]]
+
+# A different lock consuming this key must block PR 18 even while its own lock exists.
+key=$(lab_sql -c "SELECT '0x'||encode(merge_key,'hex') FROM contributions WHERE decision_id='$decision'")
+other=$(cast keccak other-lock)
+send_to_token 'reserveReward(bytes32,address,uint256)' "$other" "$author" 1 >/dev/null
+cast send --unlocked --from "$executor" "$token" 'releaseReward(bytes32,bytes32)' "$other" "$key" >/dev/null
+check_round 'paused: contribution already issued'
+send_to_token 'cancelReward(bytes32)' "$lock" >/dev/null
+check_round 'paused: lock mismatch'
+send_to_token 'transferOwnership(address)' "$executor" >/dev/null
+cast send --unlocked --from "$executor" "$token" 'acceptOwnership()' >/dev/null
+check_round 'paused: executor is now the share owner'

@@ -99,6 +99,24 @@ Replaying the same evidence succeeds without output. A different decision claimi
 
 For the concurrency test, point `CONTRIBUTION_TEST_DATABASE_URL` at a fresh local `cf_contribution_test` database over a Unix socket with migrations 000002–000007 applied. Run `go test -race -count=1 ./cmd/merge-key -run '^TestRegisterContribution$'` from `backend/`. The test uses a simulated Gitea server and two PostgreSQL sessions competing to register the same PR.
 
+### Check reward eligibility
+
+Run `backend/scripts/test-reward-worker.sh` from the repository root for a disposable exercise with PostgreSQL, Anvil, and a simulated Gitea server. It needs Go, Python 3, jq, Foundry, local Solidity dependencies, and PostgreSQL server tools.
+
+For an isolated project, apply migrations 000002–000007 and use a deployed Corporate contract with a separate reward executor. The project owner must grant that account permission with `setRewardExecutor`. From `backend/`, run `go run ./cmd/reward-worker` with the following environment.
+
+| Variable | Value |
+|---|---|
+| `LAB_DB` | Isolated PostgreSQL connection string |
+| `GITEA` | Registered Gitea site root |
+| `GITEA_READ_TOKEN` | Optional read-only token for private repositories |
+| `ETH_RPC_URL` | Local Anvil endpoint on chain 44005 |
+| `REWARD_KEY_FILE` | Restricted file containing the disposable executor's 64 hexadecimal key digits without a prefix. Keep the file outside the repository and separate from the owner and deployment keys. |
+
+Each run takes one pass under a PostgreSQL session lock. It verifies Gitea evidence, records new contributions, and rechecks existing ones. Zero rewards end at `no_reward`. Positive rewards must retain their wallet binding, executor authorization, original reservation and unused contribution key. The worker checks the contract at both finalized and latest blocks.
+
+An `eligible` log reports the result of this pass. The worker only derives the executor address from the key file. It never signs or broadcasts transactions at this checkpoint. A paused decision can be checked again on the next run. Submitted transactions are left for receipt processing.
+
 ## Planned architecture
 
 ```text
