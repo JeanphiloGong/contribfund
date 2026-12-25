@@ -1,10 +1,12 @@
 import { useState } from "react";
 import { formatUnits, maxUint256, parseUnits } from "viem";
 import { Input } from "@/components/ui/input";
+import { Merge } from "./Merge";
 
 export type Decision = { headSha: string; reward: { amount: string; reason: string } };
 
-export function Reward({ sha }: { sha: string }) {
+export function Reward({ sha, pullPath }: { sha: string; pullPath: string }) {
+  const [frozen, freeze] = useState(false);
   const [positive, choose] = useState<boolean>();
   const [raw, setAmount] = useState("");
   const [text, setReason] = useState("");
@@ -27,7 +29,7 @@ export function Reward({ sha }: { sha: string }) {
 
   return (
     <section className="space-y-4">
-      <fieldset className="grid min-w-0 gap-4">
+      <fieldset disabled={frozen} className="grid min-w-0 gap-4">
         <legend className="mb-2 text-lg font-semibold">贡献奖励</legend>
         <div className="flex flex-wrap gap-x-6 text-sm">
           <label className="flex min-h-11 items-center gap-2">
@@ -93,6 +95,7 @@ export function Reward({ sha }: { sha: string }) {
           <p className="break-all tabular-nums">最小单位 {decision.reward.amount}</p>
         </div>
       )}
+      {decision && <Merge pullPath={pullPath} decision={decision} freeze={() => freeze(true)} />}
     </section>
   );
 }

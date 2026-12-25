@@ -97,7 +97,7 @@ export function Changes({ base, pr }: { base: string; pr: Pull }) {
       </div>
       {reviewable && (files.every((item) => item.hunks.length > 0) ? (
         <MergeConditions path={pullPath + "/merge-check"} sha={pr.head.sha}>
-          <Reward sha={pr.head.sha} />
+          <Reward sha={pr.head.sha} pullPath={pullPath} />
         </MergeConditions>
       ) : (
         <p role="status" className="pt-3 text-sm text-muted-foreground">
