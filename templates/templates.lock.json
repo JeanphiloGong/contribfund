@@ -1,0 +1,27 @@
+{
+  "corporate": {
+    "repository": "contribfund-corporate",
+    "revision": "2ac6429645390350558c70a35721f47c411dee94",
+    "sha256": "cab3bf18d1636b413e45279af124056fc973bcb8e34cdfe73090c52eb4ece23c"
+  },
+  "cooperative": {
+    "repository": "contribfund-cooperative",
+    "revision": "6c4273692a10556d580523526f4f0f80237a0c50",
+    "sha256": "f5fa56e86ea909b73af76254181d021ca9bf6a0fe77f9990db91193ef9521e3b"
+  },
+  "dao": {
+    "repository": "contribfund-dao",
+    "revision": "9f47ea89884dbd72e02dc8205a87a5d870e12c89",
+    "sha256": "a205f159dff5172e6281a158e217def9b5d100d5cfa39ec6c4da7ff9faed62df"
+  },
+  "subscription": {
+    "repository": "contribfund-subscription",
+    "revision": "b1e78112a34f4182dcc61a7cf56b3040f28dea6a",
+    "sha256": "4111c595fb0841d677454329e74f758675641f5d2d6c4c575f80faa6b2950f6e"
+  },
+  "lifetime": {
+    "repository": "contribfund-lifetime",
+    "revision": "e89a2a9130291d9ea835dfc83bb38e73eec3b93f",
+    "sha256": "9cfef27fb04748e4ae69c2c1f645e370742f74b6c763330f26a2efa555dacab4"
+  }
+}

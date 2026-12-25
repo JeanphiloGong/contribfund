@@ -1,0 +1,89 @@
+{
+  "subscription": {
+    "paymentToken()": {
+      "notice": "查询支付币种。",
+      "returns": {
+        "_0": "ERC-20 合约地址"
+      }
+    },
+    "treasury()": {
+      "notice": "查询许可款去向。",
+      "returns": {
+        "_0": "项目金库地址"
+      }
+    },
+    "price()": {
+      "notice": "查询一次购买的费用。",
+      "returns": {
+        "_0": "支付代币最小单位数"
+      }
+    },
+    "hasAccess(address)": {
+      "notice": "查询指定钱包的链上资格。",
+      "params": {
+        "buyer": "被查询的钱包",
+        "_0": "被查询的钱包"
+      },
+      "returns": {
+        "_0": "当前是否有资格"
+      }
+    },
+    "duration()": {
+      "notice": "查询每期时长。",
+      "returns": {
+        "_0": "秒数"
+      }
+    },
+    "expiresAt(address)": {
+      "notice": "查询到期时间。",
+      "params": {
+        "_0": "买家钱包"
+      },
+      "returns": {
+        "_0": "Unix 秒，零表示尚无记录"
+      }
+    },
+    "subscribe(bytes32)": {
+      "notice": "支付一期费用给金库。提前续订保留剩余时间，过期后从本次付款起算。",
+      "params": {
+        "order": "当前买家的平台订单号"
+      }
+    }
+  },
+  "lifetime": {
+    "paymentToken()": {
+      "notice": "查询支付币种。",
+      "returns": {
+        "_0": "ERC-20 合约地址"
+      }
+    },
+    "treasury()": {
+      "notice": "查询许可款去向。",
+      "returns": {
+        "_0": "项目金库地址"
+      }
+    },
+    "price()": {
+      "notice": "查询一次购买的费用。",
+      "returns": {
+        "_0": "支付代币最小单位数"
+      }
+    },
+    "hasAccess(address)": {
+      "notice": "查询指定钱包的链上资格。",
+      "params": {
+        "buyer": "被查询的钱包",
+        "_0": "被查询的钱包"
+      },
+      "returns": {
+        "_0": "当前是否有资格"
+      }
+    },
+    "purchase(bytes32)": {
+      "notice": "支付一次费用给金库，取得无到期日的资格。同一钱包不能重复购买。",
+      "params": {
+        "order": "当前买家的平台订单号"
+      }
+    }
+  }
+}
