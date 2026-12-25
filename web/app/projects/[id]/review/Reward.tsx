@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { formatUnits, maxUint256, parseUnits } from "viem";
 import { Input } from "@/components/ui/input";
-import { Merge } from "./Merge";
+import { PolicyMerge } from "./PolicyMerge";
 
 export type Decision = { headSha: string; reward: { amount: string; reason: string } };
 
@@ -95,7 +95,7 @@ export function Reward({ sha, pullPath, refresh }: { sha: string; pullPath: stri
           <p className="break-all tabular-nums">最小单位 {decision.reward.amount}</p>
         </div>
       )}
-      {decision && <Merge pullPath={pullPath} decision={decision} refresh={refresh} freeze={() => freeze(true)} />}
+      {decision && <PolicyMerge pullPath={pullPath} decision={decision} refresh={refresh} freeze={() => freeze(true)} />}
     </section>
   );
 }

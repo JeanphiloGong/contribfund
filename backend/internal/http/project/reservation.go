@@ -32,6 +32,16 @@ func (h Handler) reservationSigner(ctx context.Context, token common.Address) (c
 }
 
 func (h Handler) authorizeLock(ctx context.Context, tx pgx.Tx, p projectRecord, uid string, id uuid.UUID, n int64, head, to string, amount *big.Int) (common.Address, common.Address, []byte, error) {
+	var registered bool
+	if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM reward_policies WHERE project_id=$1)", p.ID).Scan(&registered); err != nil {
+		return common.Address{}, common.Address{}, nil, err
+	}
+	if registered {
+		return h.policyCall(ctx, tx, p, uid, id, n, head, to, amount)
+	}
+	if uid != p.OwnerID {
+		return common.Address{}, common.Address{}, nil, nil
+	}
 	token := common.HexToAddress(*p.Address)
 	signer, err := h.reservationSigner(ctx, token)
 	if err != nil {

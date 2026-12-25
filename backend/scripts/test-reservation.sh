@@ -21,19 +21,15 @@ done
 export ETH_RPC_URL="http://${endpoint:?Anvil failed to start}"
 owner=$(jq -er '.available_accounts[0]' "$LAB_DIR/accounts")
 recipient=$(jq -er '.available_accounts[1]' "$LAB_DIR/accounts")
-deploy() {
-    (cd ../contracts && forge create --offline \
-        --rpc-url "$ETH_RPC_URL" --unlocked --from "$owner" --broadcast --json "$@") |
-        jq -er .deployedTo
-}
-asset=$(deploy test/Lifecycle.t.sol:Asset)
-token=$(deploy src/templates/corporate/Corporate.sol:Corporate \
-    --constructor-args jean/CF-Lab CFLAB "$asset" "$owner")
-cast send --rpc-url "$ETH_RPC_URL" --unlocked --from "$owner" "$token" \
-    'configure((uint256,address,uint256,uint256,uint256,uint256))' \
-    "(1000000000,$owner,300000000,400000000,200000000,100000000)" >/dev/null
-cast send --rpc-url "$ETH_RPC_URL" --unlocked --from "$owner" "$token" \
-    'issueFounders()' >/dev/null
+repos=${REPOS:-"$(realpath ../../../..)"}
+asset=$(cd "$repos/contribfund-sdk" && forge create --offline test/fixtures/Asset.sol:Asset \
+    --rpc-url "$ETH_RPC_URL" --unlocked --from "$owner" --broadcast --json | jq -er .deployedTo)
+code=$(jq -er '.bytecode.object' ../templates/dist/corporate.json)
+args=$(cast abi-encode 'f(string,string,address,address,(uint256,uint256,uint256,uint256,uint256),bytes)' \
+    jean/CF-Lab CF-Lab@jean "$asset" "$owner" '(1000000000,300000000,400000000,200000000,100000000)' 0x)
+token=$(cast send --rpc-url "$ETH_RPC_URL" --unlocked --from "$owner" --json \
+    --create "$code${args#0x}" | jq -er .contractAddress)
+
 
 id=11111111-1111-4111-8111-111111111111
 lock=0x0000000000000000000000000000000011111111111141118111111111111111

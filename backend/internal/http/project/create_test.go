@@ -2,6 +2,11 @@ package projecthttp
 
 import (
 	"encoding/json"
+	"github.com/JeanphiloGong/contribfund/internal/integration/aevum"
+	"github.com/JeanphiloGong/contribfund/internal/integration/gitea"
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/crypto"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,7 +17,6 @@ import (
 
 	identityhttp "github.com/JeanphiloGong/contribfund/internal/http/identity"
 	"github.com/JeanphiloGong/contribfund/internal/identity"
-	"github.com/JeanphiloGong/contribfund/internal/integration/gitea"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -51,10 +55,20 @@ func TestCreateReplay(t *testing.T) {
           VALUES ($1,17,'jean',now(),now())`, id)
 	exec(`INSERT INTO sessions (session_id_hash,user_id,expires_at,last_seen_at,created_at)
           VALUES ($1,$2,$3,now(),now())`, session.Hash, id, session.ExpiresAt)
+	founderKey, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := crypto.PubkeyToAddress(founderKey.PublicKey)
+	deployKey, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	chain := &aevum.Client{DeployKey: deployKey, Settlement: common.HexToAddress("0xdead")}
 	exec(`INSERT INTO wallet_bindings (binding_id,user_id,chain_id,wallet_address,nonce_hash,verified_at,created_at)
-          VALUES ($1,$2,44005,'0x'||repeat('1',40),repeat('a',64),now(),now())`, uuid.New(), id)
+          VALUES ($1,$2,44005,$3,repeat('a',64),now(),now())`, uuid.New(), id, owner.Hex())
 
-	h := Handler{Pool: pool, Origin: "http://localhost:3000"}
+	h := Handler{Pool: pool, Chain: chain, Origin: "http://localhost:3000"}
 	router := chi.NewRouter()
 	router.With(identityhttp.RequireAuthenticatedSession(identity.NewStore(pool), time.Now)).
 		Post("/api/v1/projects", h.Create)
@@ -68,15 +82,37 @@ func TestCreateReplay(t *testing.T) {
 		router.ServeHTTP(res, req)
 		return res
 	}
-	const body = `{"name":"CF-Lab","tokenSymbol":"CFLAB","chainId":44005}`
+	signed := func(name string) string {
+		a := aevum.Allocation{Cap: "1000", Initial: "300", Incentive: "400", Funding: "200", Unallocated: "100"}
+		digest, err := chain.PlanDigest("jean/"+name, name+"@jean", owner, a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sig, err := crypto.Sign(digest, founderKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sig[64] += 27
+		raw, _ := json.Marshal(createInput{Name: name, ChainID: 44005, Allocation: a, Signature: hexutil.Bytes(sig)})
+		return string(raw)
+	}
+	body := signed("CF-Lab")
+	invalid := strings.Replace(body, "300", "301", 1)
+	if res := post(invalid, "attempt-1"); res.Code != 422 || !strings.Contains(res.Body.String(), "INVALID_ALLOCATION") {
+		t.Fatal(res.Body.String())
+	}
+	changed := strings.Replace(strings.Replace(body, "300", "301", 1), "400", "399", 1)
+	if res := post(changed, "attempt-1"); res.Code != 422 || !strings.Contains(res.Body.String(), "SIGNATURE_INVALID") {
+		t.Fatal(res.Body.String())
+	}
 	for _, invalid := range []string{"", "CF Lab", "-lab", "lab-", "cf--lab", strings.Repeat("a", 65)} {
 		res := post(strings.Replace(body, "CF-Lab", invalid, 1), "attempt-1")
 		if res.Code != 422 || !strings.Contains(res.Body.String(), "INVALID_PROJECT_INPUT") {
 			t.Fatalf("name=%q: %d %s", invalid, res.Code, res.Body)
 		}
 	}
-	if res := post(strings.Replace(body, "CFLAB", "cfı", 1), "attempt-1"); res.Code != 422 {
-		t.Fatalf("non-ASCII token symbol: %d %s", res.Code, res.Body)
+	if res := post(`{"name":"CF-Lab","chainId":44005,"tokenSymbol":"FAKE"}`, "attempt-1"); res.Code != 400 {
+		t.Fatalf("unexpected symbol override response: %d %s", res.Code, res.Body)
 	}
 	start := make(chan struct{})
 	replies := make(chan *httptest.ResponseRecorder, 2)
@@ -101,13 +137,19 @@ func TestCreateReplay(t *testing.T) {
 	if conflict.Code != 409 || !strings.Contains(conflict.Body.String(), "IDEMPOTENCY_KEY_REUSED") {
 		t.Fatalf("expected conflict: %d %s", conflict.Code, conflict.Body)
 	}
-	duplicate := post(`{"name":"cf-lab","tokenSymbol":"OTHER","chainId":44005}`, "attempt-2")
+	if res := post(changed, "attempt-1"); res.Code != 409 {
+		t.Fatal("changed plan was replayed")
+	}
+	duplicate := post(signed("cf-lab"), "attempt-2")
 	if duplicate.Code != 409 || !strings.Contains(duplicate.Body.String(), "PROJECT_NAME_TAKEN") {
 		t.Fatalf("expected name conflict: %d %s", duplicate.Code, duplicate.Body)
 	}
-	taken := post(strings.Replace(body, "CF-Lab", "another", 1), "attempt-3")
-	if taken.Code != 409 || !strings.Contains(taken.Body.String(), "TOKEN_SYMBOL_TAKEN") {
-		t.Fatalf("expected symbol conflict: %d %s", taken.Code, taken.Body)
+	// Reject only the second insert in this disposable database.
+	exec(`ALTER TABLE project_contracts ADD CONSTRAINT test_reject_insert CHECK (false) NOT VALID`)
+	failed := post(signed("another"), "attempt-3")
+	exec(`ALTER TABLE project_contracts DROP CONSTRAINT test_reject_insert`)
+	if failed.Code != 500 {
+		t.Fatalf("expected contract insert failure: %d %s", failed.Code, failed.Body)
 	}
 	var projects, contracts int
 	err = pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM projects),
@@ -125,17 +167,16 @@ func TestCreateReplay(t *testing.T) {
 		Path     string
 		Gitea    any
 		Contract struct {
-			Status, Symbol  string
-			ContractAddress *string
+			Status, Name, Symbol string
+			ContractAddress      *string
 		}
 	}
 	if res.Code != 200 || json.Unmarshal(res.Body.Bytes(), &detail) != nil ||
 		detail.Path != "jean/CF-Lab" || detail.Gitea != nil || detail.Contract.Status != "pending" ||
-		detail.Contract.Symbol != "CFLAB" || detail.Contract.ContractAddress != nil {
+		detail.Contract.Name != "jean/CF-Lab" || detail.Contract.Symbol != "CF-Lab@jean" || detail.Contract.ContractAddress != nil {
 		t.Fatalf("unexpected detail: %d %s", res.Code, res.Body)
 	}
 	t.Log("projects=1 contracts=1 status=pending")
-
 	t.Run("repository access while deployment is pending", func(t *testing.T) {
 		var calls, writes atomic.Int32
 		const pull = `{"number":17,"title":"Check README","state":"open","merged":false,
@@ -160,8 +201,8 @@ func TestCreateReplay(t *testing.T) {
 				w.Write([]byte(pull))
 				return
 			}
-			if r.Header.Get("Sudo") != "" {
-				t.Error("unexpected Sudo header on repository read")
+			if r.Header.Get("Sudo") != "jean" {
+				t.Error("repository read must use the session actor")
 			}
 			if r.Method != http.MethodGet {
 				t.Errorf("unexpected Gitea method: %s", r.Method)
@@ -304,6 +345,6 @@ func TestCreateReplay(t *testing.T) {
 		check(session.Token, "view=info", 502, "GITEA_UNAVAILABLE")
 	})
 	t.Run("merge reviewed pull request", func(t *testing.T) {
-		testMergePull(t, h, projectID, session.Token)
+		testMergePull(t, h, projectID, session.Token, owner.Hex())
 	})
 }

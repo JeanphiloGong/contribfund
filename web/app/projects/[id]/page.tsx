@@ -102,7 +102,7 @@ function Detail({ id }: { id: string }) {
           {contract.status === "deployed" && contract.contractAddress && (
             <>
               <Button asChild>
-                <Link href={"/projects/" + id + "/allocation"}>分配方案与首发</Link>
+                <Link href={"/projects/" + id + "/allocation"}>额度调整与投票</Link>
               </Button>
               <Portfolio token={contract.contractAddress} id={id} />
             </>

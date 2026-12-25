@@ -128,6 +128,10 @@ func (h Handler) MergePull(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.AutoMerge {
 		signer, target, data, err := h.authorizeLock(ctx, tx, p, user.ID, id, n, check.Head, *recipient, amount)
+		if errors.Is(err, errPolicyRejected) {
+			fail(w, 409, "RESERVE_SIMULATION_FAILED")
+			return
+		}
 		if err != nil {
 			fail(w, 502, "CHAIN_UNAVAILABLE")
 			return

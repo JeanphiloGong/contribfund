@@ -7,14 +7,17 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math/big"
 	"net/http"
 	"regexp"
-	"strings"
 	"unicode/utf8"
 
 	identityhttp "github.com/JeanphiloGong/contribfund/internal/http/identity"
 	"github.com/JeanphiloGong/contribfund/internal/integration/aevum"
 	"github.com/JeanphiloGong/contribfund/internal/integration/gitea"
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -31,7 +34,6 @@ type Handler struct {
 }
 
 var nameFormat = regexp.MustCompile(`^[A-Za-z0-9]+(-[A-Za-z0-9]+)*$`)
-var symbolFormat = regexp.MustCompile(`^[A-Za-z0-9]{2,12}$`)
 
 func send(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -63,11 +65,16 @@ func (h Handler) input(w http.ResponseWriter, r *http.Request, value any) bool {
 	return true
 }
 
+func (h Handler) Deployment(w http.ResponseWriter, r *http.Request) {
+	send(w, 200, map[string]any{"deployer": h.Chain.Deployer(), "asset": h.Chain.Settlement})
+}
+
 type createInput struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	Symbol      string `json:"tokenSymbol"`
-	ChainID     int64  `json:"chainId"`
+	Allocation  aevum.Allocation `json:"allocation"`
+	Signature   hexutil.Bytes    `json:"signature,omitempty"`
+	Name        string           `json:"name"`
+	Description string           `json:"description"`
+	ChainID     int64            `json:"chainId"`
 }
 
 func (h Handler) Create(w http.ResponseWriter, r *http.Request) {
@@ -82,11 +89,17 @@ func (h Handler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 	key := r.Header.Get("Idempotency-Key")
 	if key == "" || len(key) > 255 || len(in.Name) > 64 || !nameFormat.MatchString(in.Name) ||
-		utf8.RuneCountInString(in.Description) > 2000 || !symbolFormat.MatchString(in.Symbol) || in.ChainID != 44005 {
+		utf8.RuneCountInString(in.Description) > 2000 || in.ChainID != 44005 {
 		fail(w, 422, "INVALID_PROJECT_INPUT")
 		return
 	}
-	in.Symbol = strings.ToUpper(in.Symbol)
+	if _, err := in.Allocation.Plan(); err != nil {
+		fail(w, 422, "INVALID_ALLOCATION")
+		return
+	}
+	// Retries identify the same plan even when the wallet signs it again.
+	signature := in.Signature
+	in.Signature = nil
 	body, _ := json.Marshal(in)
 	hash := fmt.Sprintf("%x", sha256.Sum256(body))
 	ctx := r.Context()
@@ -108,6 +121,24 @@ func (h Handler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
+		owner := common.HexToAddress(user.ActiveWalletBinding.WalletAddress)
+		digest, errDigest := h.Chain.PlanDigest(user.GiteaLogin+"/"+in.Name, in.Name+"@"+user.GiteaLogin, owner, in.Allocation)
+		if errDigest != nil {
+			internal(w, errDigest)
+			return
+		}
+		if len(signature) != 65 || !crypto.ValidateSignatureValues(signature[64]-27,
+			new(big.Int).SetBytes(signature[:32]), new(big.Int).SetBytes(signature[32:64]), true) {
+			fail(w, 422, "SIGNATURE_INVALID")
+			return
+		}
+		signature[64] -= 27
+		pub, recoverErr := crypto.SigToPub(digest, signature)
+		signature[64] += 27
+		if recoverErr != nil || crypto.PubkeyToAddress(*pub) != owner {
+			fail(w, 422, "SIGNATURE_INVALID")
+			return
+		}
 		projectID = uuid.NewString()
 		_, err = tx.Exec(ctx, `
             INSERT INTO projects
@@ -116,16 +147,12 @@ func (h Handler) Create(w http.ResponseWriter, r *http.Request) {
 			projectID, user.ID, user.GiteaLogin, in.Name, in.Description, key, hash)
 		if err == nil {
 			_, err = tx.Exec(ctx, `INSERT INTO project_contracts
-                (project_id,chain_id,token_symbol,initial_owner) VALUES ($1,$2,$3,$4)`,
-				projectID, in.ChainID, in.Symbol, user.ActiveWalletBinding.WalletAddress)
+                (project_id,chain_id,initial_owner,allocation,plan_signature) VALUES ($1,$2,$3,$4,$5)`,
+				projectID, in.ChainID, user.ActiveWalletBinding.WalletAddress, in.Allocation, []byte(signature))
 		}
 		var conflict *pgconn.PgError
-		if errors.As(err, &conflict) && conflict.Code == "23505" {
-			code := "PROJECT_NAME_TAKEN"
-			if conflict.ConstraintName == "project_contracts_chain_id_token_symbol_key" {
-				code = "TOKEN_SYMBOL_TAKEN"
-			}
-			fail(w, 409, code)
+		if errors.As(err, &conflict) && conflict.ConstraintName == "projects_owner_name" {
+			fail(w, 409, "PROJECT_NAME_TAKEN")
 			return
 		}
 	}
@@ -140,14 +167,14 @@ func (h Handler) Create(w http.ResponseWriter, r *http.Request) {
 }
 
 type projectRecord struct {
-	ID, OwnerID, Owner, Name, Description, Symbol, ContractStatus string
-	Repository                                                    *int64
-	Address, TxHash                                               *string
+	ID, OwnerID, Owner, Name, Description, ContractStatus string
+	Repository                                            *int64
+	Address, TxHash                                       *string
 }
 
 func (h Handler) find(w http.ResponseWriter, r *http.Request) (projectRecord, bool) {
 	var p projectRecord
-	query := `SELECT project_id::text,owner_id::text,gitea_owner,name,description,token_symbol,
+	query := `SELECT project_id::text,owner_id::text,gitea_owner,name,description,
         status,gitea_repository_id,contract_address,deployment_tx_hash
         FROM projects JOIN project_contracts USING (project_id)`
 	var args []any
@@ -164,7 +191,7 @@ func (h Handler) find(w http.ResponseWriter, r *http.Request) (projectRecord, bo
 		args = []any{id}
 	}
 	err := h.Pool.QueryRow(r.Context(), query, args...).Scan(&p.ID, &p.OwnerID, &p.Owner, &p.Name, &p.Description,
-		&p.Symbol, &p.ContractStatus, &p.Repository, &p.Address, &p.TxHash)
+		&p.ContractStatus, &p.Repository, &p.Address, &p.TxHash)
 	if errors.Is(err, pgx.ErrNoRows) {
 		fail(w, 404, "PROJECT_NOT_FOUND")
 		return p, false
@@ -174,7 +201,22 @@ func (h Handler) find(w http.ResponseWriter, r *http.Request) (projectRecord, bo
 		return p, false
 	}
 	user, loggedIn := identityhttp.AuthenticatedUserFromContext(r.Context())
-	if !loggedIn || user.ID != p.OwnerID {
+	allowed := loggedIn && user.ID == p.OwnerID
+	if loggedIn && !allowed {
+		switch chi.RouteContext(r.Context()).RoutePattern() {
+		case "/api/v1/projects/{project_id}", "/api/v1/projects/{project_id}/repository",
+			"/api/v1/projects/{project_id}/pulls/{pr}/merge-check",
+			"/api/v1/projects/{project_id}/pulls/{pr}/merge",
+			"/api/v1/projects/{project_id}/pulls/{pr}/reviews":
+			err = h.Pool.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM reward_members
+    WHERE project_id=$1 AND user_id=$2 AND active)`, p.ID, user.ID).Scan(&allowed)
+			if err != nil {
+				internal(w, err)
+				return p, false
+			}
+		}
+	}
+	if !allowed {
 		fail(w, 404, "PROJECT_NOT_FOUND")
 		return p, false
 	}
@@ -191,7 +233,7 @@ func (h Handler) Detail(w http.ResponseWriter, r *http.Request) {
 	if p.Repository != nil {
 		repository = map[string]any{"repositoryId": fmt.Sprint(*p.Repository), "owner": p.Owner, "name": p.Name, "status": "ready"}
 	}
-	contract := map[string]any{"chainId": 44005, "name": path, "symbol": p.Symbol,
+	contract := map[string]any{"chainId": 44005, "name": path, "symbol": p.Name + "@" + p.Owner,
 		"status": p.ContractStatus, "contractAddress": p.Address, "deploymentTxHash": p.TxHash}
 	send(w, 200, map[string]any{"projectId": p.ID, "path": path, "name": p.Name, "description": p.Description,
 		"gitea": repository, "contract": contract, "canMaintain": true})

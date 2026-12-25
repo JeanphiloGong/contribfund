@@ -20,9 +20,10 @@ func (h Handler) Repository(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, "REPOSITORY_NOT_READY")
 		return
 	}
+	user, _ := identityhttp.AuthenticatedUserFromContext(r.Context())
 	path := gitea.RepositoryAPIPath(p.Owner, p.Name)
 	var remote gitea.Repository
-	if err := h.Git.DoRequest(r.Context(), http.MethodGet, path, "", nil, &remote); err != nil {
+	if err := h.Git.DoRequest(r.Context(), http.MethodGet, path, user.GiteaLogin, nil, &remote); err != nil {
 		fail(w, 502, "GITEA_UNAVAILABLE")
 		return
 	}
@@ -45,14 +46,14 @@ func (h Handler) Repository(w http.ResponseWriter, r *http.Request) {
 		}
 		var content json.RawMessage
 		contentPath := path + "/contents/" + strings.Join(segments, "/")
-		if err := h.Git.DoRequest(r.Context(), http.MethodGet, contentPath, "", nil, &content); err != nil {
+		if err := h.Git.DoRequest(r.Context(), http.MethodGet, contentPath, user.GiteaLogin, nil, &content); err != nil {
 			fail(w, 502, "CONTENTS_UNAVAILABLE")
 			return
 		}
 		send(w, 200, content)
 	case "pulls":
 		var pulls []gitea.PullRequest
-		if err := h.Git.DoRequest(r.Context(), http.MethodGet, path+"/pulls?state=all&limit=50", "", nil, &pulls); err != nil {
+		if err := h.Git.DoRequest(r.Context(), http.MethodGet, path+"/pulls?state=all&limit=50", user.GiteaLogin, nil, &pulls); err != nil {
 			fail(w, 502, "GITEA_UNAVAILABLE")
 			return
 		}
@@ -64,7 +65,7 @@ func (h Handler) Repository(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var diff string
-		if err := h.Git.DoRequest(r.Context(), http.MethodGet, path+"/pulls/"+strconv.FormatInt(pr, 10)+".diff", "", nil, &diff); err != nil {
+		if err := h.Git.DoRequest(r.Context(), http.MethodGet, path+"/pulls/"+strconv.FormatInt(pr, 10)+".diff", user.GiteaLogin, nil, &diff); err != nil {
 			fail(w, 502, "DIFF_UNAVAILABLE")
 			return
 		}
@@ -98,7 +99,7 @@ func (h Handler) OpenPull(w http.ResponseWriter, r *http.Request) {
 	path := gitea.RepositoryAPIPath(p.Owner, p.Name)
 	var repo gitea.Repository
 	var pr gitea.PullRequest
-	if err := h.Git.DoRequest(r.Context(), http.MethodGet, path, "", nil, &repo); err != nil {
+	if err := h.Git.DoRequest(r.Context(), http.MethodGet, path, user.GiteaLogin, nil, &repo); err != nil {
 		fail(w, 502, "GITEA_UNAVAILABLE")
 		return
 	}

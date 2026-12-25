@@ -1,4 +1,4 @@
-import { BaseError, UserRejectedRequestError, encodeFunctionData, getAddress, padHex, parseAbi, type Address, type Hex } from "viem";
+import { BaseError, UserRejectedRequestError, decodeFunctionData, encodeFunctionData, getAddress, keccak256, toHex, padHex, parseAbi, type Address, type Hex } from "viem";
 import { api, message, wallet } from "@/app/lib/client";
 import type { Decision } from "./Reward";
 
@@ -30,22 +30,29 @@ export async function signLock(path: string, saved: RecordView, signal: AbortSig
   }
   const call = await api<Call>(path, { decisionId: saved.decisionId });
   signal.throwIfAborted();
-  const data = encodeFunctionData({
-    abi: rewardAbi,
-    functionName: "reserveReward",
-    args: [
-      padHex(("0x" + saved.decisionId.replaceAll("-", "")) as Hex, { size: 32 }),
-      getAddress(saved.recipient),
-      BigInt(saved.reward.amount),
-    ],
-  });
-  if (
-    getAddress(call.to) !== getAddress(saved.token) || getAddress(call.to) !== getAddress(saved.target) ||
-    getAddress(call.from) !== getAddress(saved.signer) || call.data !== data
-  ) {
-    throw Error("待签交易与原奖励决定不符。");
+  if (getAddress(call.from) !== getAddress(saved.signer) || getAddress(call.to) !== getAddress(saved.target)) {
+    throw Error("签名人或目标合约已变更，停止签名。");
   }
-  report("请在本人钱包核对签名账户、份额合约、收款人和数量。");
+  const id = padHex(("0x" + saved.decisionId.replaceAll("-", "")) as Hex, { size: 32 });
+  const recipient = getAddress(saved.recipient);
+  const amount = BigInt(saved.reward.amount);
+  if (getAddress(saved.target) === getAddress(saved.token)) {
+    const data = encodeFunctionData({ abi: rewardAbi, functionName: "reserveReward", args: [id, recipient, amount] });
+    if (call.data !== data) throw Error("待签交易与原奖励决定不符。");
+    report("请在本人钱包核对签名账户、份额合约、收款人和数量。");
+  } else {
+    const { args: [ticket] } = decodeFunctionData({
+      abi: parseAbi([
+        "function confirm((bytes32 decision,bytes32 pr,bytes32 head,bytes32 member,uint256 version,address wallet,address recipient,uint256 amount,uint256 deadline),bytes)",
+      ]),
+      data: call.data,
+    });
+    if (
+      ticket.decision !== id || ticket.head !== keccak256(toHex(saved.headSha)) ||
+      ticket.wallet !== getAddress(saved.signer) || ticket.recipient !== recipient || ticket.amount !== amount
+    ) throw Error("角色凭证与原奖励决定不符，停止签名。");
+    report("请在本人钱包核对签名账户、策略合约、收款人和数量。");
+  }
   const client = await wallet(call.from);
   signal.throwIfAborted();
   const txHash = await client.sendTransaction({ to: call.to, data: call.data });

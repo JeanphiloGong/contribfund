@@ -62,6 +62,12 @@ export function Merge({ pullPath, decision, freeze, refresh }: {
           <dd className="break-all font-mono">{saved.decisionId}</dd>
           <dt className="mt-2 text-muted-foreground">签名账户</dt>
           <dd className="break-all font-mono">{saved.signer}</dd>
+          {saved.target.toLowerCase() !== saved.token.toLowerCase() && (
+            <>
+              <dt className="mt-2 text-muted-foreground">策略合约（签名目标）</dt>
+              <dd className="break-all font-mono">{saved.target}</dd>
+            </>
+          )}
           <dt className="mt-2 text-muted-foreground">份额合约</dt>
           <dd className="break-all font-mono">{saved.token}</dd>
           <dt className="mt-2 text-muted-foreground">收款人</dt>

@@ -52,7 +52,7 @@ export async function wallet(expected?: Address) {
 
 const errors: Record<string, string> = {
   PROJECT_NAME_TAKEN: "此仓库名已被占用，请更换名称。",
-  TOKEN_SYMBOL_TAKEN: "此链上的代币符号已被占用。",
+  INVALID_ALLOCATION: "请核对初始分配和发行上限。",
   IDEMPOTENCY_KEY_REUSED: "请求键与原提交不符，请核对已有项目。",
   PROJECT_NOT_FOUND: "项目不存在或当前账户无权访问。",
   WALLET_BINDING_REQUIRED: "请先绑定测试网钱包。",

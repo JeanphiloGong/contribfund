@@ -3,6 +3,7 @@ package projecthttp
 import (
 	"encoding/json"
 	"fmt"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,21 +15,28 @@ import (
 	"github.com/JeanphiloGong/contribfund/internal/identity"
 	"github.com/JeanphiloGong/contribfund/internal/integration/aevum"
 	"github.com/JeanphiloGong/contribfund/internal/integration/gitea"
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 )
 
-func testMergePull(t *testing.T, h Handler, projectID, token string) {
+func testMergePull(t *testing.T, h Handler, projectID, token, adminAddress string) {
 	const head = "ab0123456789abcdef0123456789abcdef012345"
 	const repo = "/api/v1/repos/jean/CF-Lab"
 	const address = "0x2222222222222222222222222222222222222222"
 	var writes atomic.Int32
+	var roleTest atomic.Bool
 	var ci atomic.Value
 	ci.Store("pending")
 	var approved, allowed, conflict, draft, merged atomic.Bool
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Sudo") != "jean" {
+		expected := "jean"
+		if roleTest.Load() {
+			expected = "dana"
+		}
+		if r.Header.Get("Sudo") != expected {
 			t.Error("wrong Gitea actor")
 		}
 		path := strings.TrimPrefix(r.URL.Path, repo)
@@ -43,7 +51,7 @@ func testMergePull(t *testing.T, h Handler, projectID, token string) {
 			}
 			writes.Add(1)
 			switch path {
-			case "/pulls/17/merge":
+			case "/pulls/17/merge", "/pulls/19/merge":
 				w.WriteHeader(http.StatusNoContent)
 			case "/pulls/18/merge":
 				panic(http.ErrAbortHandler) // The request arrived but the response was lost.
@@ -52,7 +60,7 @@ func testMergePull(t *testing.T, h Handler, projectID, token string) {
 			}
 		case path == "":
 			fmt.Fprint(w, `{"id":42,"default_branch":"trunk"}`)
-		case path == "/pulls/17" || path == "/pulls/18":
+		case path == "/pulls/17" || path == "/pulls/18" || path == "/pulls/19":
 			fmt.Fprintf(w, `{"number":%s,"merged":%t,"state":"open","mergeable":%t,"draft":%t,"user":{"id":18},"head":{"sha":"%s"},"base":{"ref":"trunk","repo":{"id":42}}}`, strings.TrimPrefix(path, "/pulls/"), merged.Load(), !conflict.Load(), draft.Load(), head)
 		case path == "/branches/trunk":
 			fmt.Fprintf(w, `{"name":"trunk","user_can_merge":%t,"enable_status_check":true,"status_check_contexts":["ci/test"],"required_approvals":2}`, allowed.Load())
@@ -78,8 +86,13 @@ func testMergePull(t *testing.T, h Handler, projectID, token string) {
 	h.Git = gitea.Client{BaseURL: remote.URL, HTTP: remote.Client()}
 	var lock atomic.Value
 	lock.Store("latest")
-	const adminAddress = "0x1111111111111111111111111111111111111111"
+
 	const contract = "0x3333333333333333333333333333333333333333"
+	const policy = "0x4444444444444444444444444444444444444444"
+	const maintainer = "0x5555555555555555555555555555555555555555"
+	role := crypto.Keccak256Hash([]byte("maintainer"))
+	var memberVersion atomic.Int64
+	memberVersion.Store(1)
 	var calls, simulations, ownerReads atomic.Int32
 	rpc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
@@ -100,7 +113,43 @@ func testMergePull(t *testing.T, h Handler, projectID, token string) {
 			return
 		}
 		var call struct{ From, To, Input string }
-		if json.Unmarshal(in.Params[0], &call) != nil || call.To != contract {
+		if json.Unmarshal(in.Params[0], &call) != nil {
+			t.Error("invalid call")
+			return
+		}
+		if call.To == policy {
+			if strings.HasPrefix(call.Input, fmt.Sprintf("0x%x", roleABI.Methods["members"].ID)) {
+				out, err := roleABI.Methods["members"].Outputs.Pack(common.HexToAddress(maintainer), role, big.NewInt(memberVersion.Load()))
+				if err != nil {
+					t.Error(err)
+				}
+				fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":"0x%x"}`, in.ID, out)
+				return
+			}
+			if call.From != maintainer || !strings.HasPrefix(call.Input, fmt.Sprintf("0x%x", roleABI.Methods["confirm"].ID)) {
+				t.Error("wrong policy call")
+			}
+			args, err := roleABI.Methods["confirm"].Inputs.Unpack(common.FromHex(call.Input)[4:])
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			var a struct {
+				T     ticket
+				Proof []byte
+			}
+			if err = roleABI.Methods["confirm"].Inputs.Copy(&a, args); err != nil {
+				t.Error(err)
+				return
+			}
+			if a.T.Amount.Int64() > 50000000 {
+				fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"error":{"code":3,"message":"execution reverted","data":"0x"}}`, in.ID)
+				return
+			}
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":"0x"}`, in.ID)
+			return
+		}
+		if call.To != contract {
 			t.Error("wrong share contract")
 			return
 		}
@@ -110,7 +159,7 @@ func testMergePull(t *testing.T, h Handler, projectID, token string) {
 			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":"0x%024d%s"}`, in.ID, 0, adminAddress[2:])
 			return
 		case strings.HasPrefix(call.Input, "0xf2afc9d7"):
-			if call.From != adminAddress {
+			if !strings.EqualFold(call.From, adminAddress) {
 				t.Error("wrong simulation sender")
 			}
 			simulations.Add(1)
@@ -141,6 +190,7 @@ func testMergePull(t *testing.T, h Handler, projectID, token string) {
 	router.Use(identityhttp.RequireAuthenticatedSession(identity.NewStore(h.Pool), time.Now))
 	const route = "/api/v1/projects/{project_id}/pulls/{pr}/merge"
 	router.Get(route+"-check", h.MergeCheck)
+	router.Get(route, h.PolicyInfo)
 	router.Post(route, h.MergePull)
 	const reservation = "/api/v1/projects/{project_id}/pulls/{pr}/reservation"
 	router.Get(reservation, h.Reservation)
@@ -331,4 +381,53 @@ func testMergePull(t *testing.T, h Handler, projectID, token string) {
 	if err = h.Pool.QueryRow(t.Context(), "SELECT count(*) FROM notifications").Scan(&count); err != nil || count != 4 {
 		t.Fatal(count, err)
 	}
+
+	info := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+projectID+"/pulls/19/merge", nil)
+		req.AddCookie(&http.Cookie{Name: "contribfund_session", Value: token})
+		res := httptest.NewRecorder()
+		router.ServeHTTP(res, req)
+		return res
+	}
+	check(info(), 200, `"policy":""`)
+	roleTest.Store(true)
+	token = other.Token
+	check(info(), 404, "PROJECT_NOT_FOUND")
+	key, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LAB_REWARD_VERIFIER_KEY", fmt.Sprintf("%x", crypto.FromECDSA(key)))
+	sql(`INSERT INTO reward_policies VALUES ($1,$2,$3,'test')`, projectID, policy, strings.ToLower(crypto.PubkeyToAddress(key.PublicKey).Hex()))
+	sql(`INSERT INTO reward_members VALUES($1,$2,$3,1,$4,true)`, projectID, otherID, role.Hex(), maintainer)
+	check(info(), 200, policy)
+	check(request("19", reward), 403, "REWARD_NOT_AUTHORIZED")
+	sql(`INSERT INTO wallet_bindings(binding_id,user_id,chain_id,wallet_address,nonce_hash,verified_at,created_at)
+ VALUES(gen_random_uuid(),$1,44005,$2,repeat('c',64),now(),now())`, otherID, maintainer)
+	check(request("19", strings.Replace(reward, "50000000", "51000000", 1)), 409, "RESERVE_SIMULATION_FAILED")
+	if err = h.Pool.QueryRow(t.Context(), `SELECT (SELECT count(*) FROM reward_decisions WHERE pr_number=19)+(SELECT count(*) FROM reward_evidence)`).Scan(&count); err != nil || count != 0 || writes.Load() != 2 {
+		t.Fatal("rejected policy persisted", count, err)
+	}
+	first = request("19", reward)
+	check(first, 202, "reserving")
+	if err = json.Unmarshal(first.Body.Bytes(), &decision); err != nil {
+		t.Fatal(err)
+	}
+	prepare = `{"decisionId":"` + decision.DecisionID + `"}`
+	memberVersion.Store(2)
+	check(reserve(token, "19", "", prepare), 409, "REWARD_NOT_AUTHORIZED")
+	memberVersion.Store(1)
+	check(reserve(token, "19", "", prepare), 200, policy)
+	sql("UPDATE reward_decisions SET reserve_tx_hash='0x'||repeat('b',64) WHERE pr_number=19")
+	sql("UPDATE reward_members SET active=false")
+	if err = h.scanMerges(t.Context()); err != nil || writes.Load() != 2 {
+		t.Fatal("merged after revocation", err)
+	}
+	check(info(), 404, "PROJECT_NOT_FOUND")
+	check(reserve(token, "19", "", ""), 200, "REWARD_NOT_AUTHORIZED")
+	sql("UPDATE reward_members SET active=true")
+	if err = h.scanMerges(t.Context()); err != nil || writes.Load() != 3 {
+		t.Fatal("authorized merge missing", err)
+	}
+	check(reserve(token, "19", "", ""), 200, `"status":"merging"`)
 }

@@ -150,6 +150,7 @@ export function Recovery({ base, pr }: { base: string; pr: Pull }) {
             {[
               ["决定 ID", item.decisionId], ["审核 HEAD", item.headSha], ["收款人", item.recipient],
               ["锁定交易", item.txHash || item.pendingHash], ["发放交易", item.payoutHash],
+              ["策略合约（签名目标）", item.target && item.target.toLowerCase() !== item.token.toLowerCase() ? item.target : ""],
               ["签名账户", canSign ? item.signer : ""], ["份额合约", canSign ? item.token : ""],
             ].map(([label, value]) => value && (
               <div key={label} className="contents">

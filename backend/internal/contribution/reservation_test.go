@@ -81,7 +81,7 @@ func TestFinalReservation(t *testing.T) {
 	defer client.Close()
 	check := func(name string, want bool, wantErr error) {
 		t.Helper()
-		got, err := FinalReservation(t.Context(), client, signed.Hash(), owner, token, data)
+		got, err := FinalReservation(t.Context(), client, signed.Hash(), owner, token, token, data, data)
 		if got != want || !errors.Is(err, wantErr) {
 			t.Fatalf("%s: got %v, %v", name, got, err)
 		}
@@ -109,7 +109,7 @@ func TestFinalReservation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ok, err := FinalReservation(t.Context(), client, signed.Hash(), wrong.owner, wrong.token, expected)
+		ok, err := FinalReservation(t.Context(), client, signed.Hash(), wrong.owner, wrong.token, wrong.token, expected, expected)
 		if ok || !errors.Is(err, ErrWrongReservation) {
 			t.Fatalf("mismatched decision %+v: got %v, %v", wrong, ok, err)
 		}
@@ -180,7 +180,7 @@ func TestFinalReservationIntegration(t *testing.T) {
 	if err != nil || gotOwner != owner {
 		t.Fatalf("unexpected share owner: %s %v", gotOwner, err)
 	}
-	okFinal, err := FinalReservation(t.Context(), client, hash, owner, token, data)
+	okFinal, err := FinalReservation(t.Context(), client, hash, owner, token, token, data, data)
 	if err != nil || !okFinal {
 		t.Fatalf("expected final reservation, ok=%t err=%v", okFinal, err)
 	}
@@ -189,12 +189,12 @@ func TestFinalReservationIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	okFinal, err = FinalReservation(t.Context(), client, hash, owner, token, wrong)
+	okFinal, err = FinalReservation(t.Context(), client, hash, owner, token, token, wrong, wrong)
 	if okFinal || !errors.Is(err, ErrWrongReservation) {
 		t.Fatalf("expected recipient mismatch, ok=%t err=%v", okFinal, err)
 	}
 
-	okFinal, err = FinalReservation(t.Context(), client, common.Hash{}, owner, token, data)
+	okFinal, err = FinalReservation(t.Context(), client, common.Hash{}, owner, token, token, data, data)
 	if okFinal || err != nil {
 		t.Fatalf("unknown transaction should remain pending, ok=%t err=%v", okFinal, err)
 	}

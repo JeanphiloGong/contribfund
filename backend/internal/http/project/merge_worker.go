@@ -87,6 +87,12 @@ func (h Handler) checkApproval(ctx context.Context, a approval) string {
 	if err != nil || !bound {
 		return "WALLET_CHANGED"
 	}
+	if common.HexToAddress(a.target) != common.HexToAddress(a.token) {
+		if !h.validRole(ctx, a) {
+			return "REWARD_NOT_AUTHORIZED"
+		}
+		return ""
+	}
 	owner, err := contribution.ShareOwner(ctx, h.Chain.RPC, common.HexToAddress(a.token))
 	if err != nil {
 		return "CHAIN_UNAVAILABLE"
@@ -124,7 +130,11 @@ func (h Handler) advance(ctx context.Context, a approval) error {
 		if hash == "" {
 			return nil
 		}
-		final, err := contribution.FinalReservation(ctx, h.Chain.RPC, common.HexToHash(hash), common.HexToAddress(a.signer), token, a.data)
+		expected, err := contribution.ReserveData(a.id, to, amount)
+		if err != nil {
+			return err
+		}
+		final, err := contribution.FinalReservation(ctx, h.Chain.RPC, common.HexToHash(hash), common.HexToAddress(a.signer), common.HexToAddress(a.target), token, a.data, expected)
 		if errors.Is(err, contribution.ErrReverted) {
 			return pause("LOCK_REVERTED")
 		}
@@ -165,7 +175,14 @@ func (h Handler) advance(ctx context.Context, a approval) error {
     AND d.reserve_tx_hash=$2 AND d.reviewer_id=$3 AND d.head_sha=$4 AND d.recipient_id=$5
     AND d.amount=$6::text::numeric AND d.recipient=$7 AND d.pr_number=$8
     AND d.approved_repo=p.gitea_repository_id AND d.approved_token=c.contract_address
-    AND p.owner_id=d.reviewer_id AND c.status='deployed' AND c.chain_id=44005
+    AND ((lower(d.call_target)=lower(d.approved_token) AND p.owner_id=d.reviewer_id
+     AND NOT EXISTS(SELECT FROM reward_policies WHERE project_id=p.project_id))
+    OR EXISTS(SELECT FROM reward_evidence e JOIN reward_members m ON m.project_id=p.project_id
+    JOIN reward_policies rp ON rp.project_id=p.project_id AND rp.policy=e.policy
+    WHERE e.decision_id=d.decision_id AND m.user_id=d.reviewer_id AND m.active
+    AND m.version=e.member_version AND m.wallet=e.wallet AND e.wallet=lower(d.signer) AND m.role_key=e.role_key
+    AND lower(e.policy)=lower(d.call_target) AND e.call_data=d.call_data))
+    AND c.status='deployed' AND c.chain_id=44005
     AND EXISTS(SELECT FROM wallet_bindings WHERE user_id=d.reviewer_id AND chain_id=44005
       AND lower(wallet_address)=lower(d.signer) AND revoked_at IS NULL)
     AND EXISTS(SELECT FROM users u JOIN wallet_bindings b USING(user_id) WHERE u.gitea_user_id=d.recipient_id

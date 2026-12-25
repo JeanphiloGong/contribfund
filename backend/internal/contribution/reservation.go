@@ -48,9 +48,9 @@ func ReserveData(id uuid.UUID, recipient common.Address, amount *big.Int) ([]byt
 	return reserveABI.Pack("reserveReward", common.BytesToHash(id[:]), recipient, amount)
 }
 
-// FinalReservation compares the transaction with the server's ReserveData.
+// FinalReservation verifies the original call at target and the corresponding event at token.
 // A false result without an error means the transaction is still unconfirmed.
-func FinalReservation(ctx context.Context, c *ethclient.Client, hash common.Hash, owner, token common.Address, data []byte) (bool, error) {
+func FinalReservation(ctx context.Context, c *ethclient.Client, hash common.Hash, signer, target, token common.Address, call, data []byte) (bool, error) {
 	if reserveABIErr != nil {
 		return false, reserveABIErr
 	}
@@ -66,8 +66,8 @@ func FinalReservation(ctx context.Context, c *ethclient.Client, hash common.Hash
 	}
 	chain := big.NewInt(44005)
 	from, err := types.Sender(types.LatestSignerForChainID(chain), tx)
-	if err != nil || from != owner || tx.ChainId().Cmp(chain) != 0 || tx.Hash() != hash ||
-		tx.To() == nil || *tx.To() != token || tx.Value().Sign() != 0 || !bytes.Equal(tx.Data(), data) {
+	if err != nil || from != signer || tx.ChainId().Cmp(chain) != 0 || tx.Hash() != hash ||
+		tx.To() == nil || *tx.To() != target || tx.Value().Sign() != 0 || !bytes.Equal(tx.Data(), call) {
 		return false, ErrWrongReservation
 	}
 	if pending {

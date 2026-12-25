@@ -98,7 +98,7 @@ func run() error {
 	}
 	chainCtx, stopChain := context.WithTimeout(context.Background(), 10*time.Second)
 	defer stopChain()
-	chain, err := aevum.New(chainCtx, os.Getenv("AEVUM_RPC_URL"), os.Getenv("CONTRIBSHARE_ARTIFACT"),
+	chain, err := aevum.New(chainCtx, os.Getenv("AEVUM_RPC_URL"), os.Getenv("CORPORATE_ARTIFACT"),
 		os.Getenv("AEVUM_DEPLOYER_KEY"), common.HexToAddress(settlement))
 	if err != nil {
 		return err
@@ -118,6 +118,7 @@ func run() error {
 		})
 	}
 	projects := projecthttp.Handler{Pool: pool, Git: gitClient, Chain: chain, Origin: origin, WebhookSecret: webhookSecret}
+	routes.With(required).Get("/api/v1/project-deployment", projects.Deployment)
 	routes.With(required).Post("/api/v1/projects", projects.Create)
 	routes.With(optional).Get("/api/v1/projects/{project_id}", projects.Detail)
 	routes.With(optional).Get("/api/v1/projects/{owner}/{name}", projects.Detail)
@@ -125,6 +126,7 @@ func run() error {
 	routes.With(required).Post("/api/v1/projects/{project_id}/pulls", projects.OpenPull)
 	routes.With(required).Post("/api/v1/projects/{project_id}/pulls/{pr}/reviews", projects.ReviewPull)
 	routes.With(required).Get("/api/v1/projects/{project_id}/pulls/{pr}/merge-check", projects.MergeCheck)
+	routes.With(required).Get("/api/v1/projects/{project_id}/pulls/{pr}/merge", projects.PolicyInfo)
 	routes.With(required).Post("/api/v1/projects/{project_id}/pulls/{pr}/merge", projects.MergePull)
 	routes.With(required).Get("/api/v1/projects/{project_id}/pulls/{pr}/reservation", projects.Reservation)
 	routes.With(required).Post("/api/v1/projects/{project_id}/pulls/{pr}/reservation", projects.Reservation)

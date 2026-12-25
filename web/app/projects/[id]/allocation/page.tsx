@@ -1,20 +1,16 @@
 "use client";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useState, useEffect, useRef, type FormEvent } from "react";
-import {
-  getAddress,
-  formatUnits,
-  parseUnits,
-  decodeFunctionData,
-  BaseError,
-  UserRejectedRequestError,
-} from "viem";
+import { useEffect, useState, type FormEvent } from "react";
+import { formatUnits, parseUnits } from "viem";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { wallet, message, reader } from "@/app/lib/client";
-import { abi } from "../share";
-import { readPlan, labels, type Plan } from "./plan";
+import { abi, projectAccount } from "../share";
+import { readPlan, pools, type Plan } from "./plan";
+
+const units = (n: bigint) => formatUnits(n, 6);
+const date = (n: bigint) => new Date(Number(n) * 1000).toLocaleString();
 
 export default function Page() {
   const { id } = useParams<{ id: string }>();
@@ -22,222 +18,107 @@ export default function Page() {
 }
 
 function Allocation({ id }: { id: string }) {
-  const [plan, setPlan] = useState<Plan>();
+  const [plan, set] = useState<Plan>();
   const [error, fail] = useState("");
+  const [refresh, reload] = useState(0);
   const [busy, lock] = useState(false);
-  const [attempt, reload] = useState(0);
-  const generation = useRef(0);
-  useEffect(() => {
-    const provider = window.ethereum;
-    function reset() {
-      generation.current++;
-      setPlan(undefined);
-      fail("");
-      if (!document.hidden) reload((n) => n + 1);
-    }
-    window.addEventListener("focus", reset);
-    document.addEventListener("visibilitychange", reset);
-    provider?.on("chainChanged", reset);
-    provider?.on("accountsChanged", reset);
-    return () => {
-      generation.current++;
-      window.removeEventListener("focus", reset);
-      document.removeEventListener("visibilitychange", reset);
-      provider?.removeListener("chainChanged", reset);
-      provider?.removeListener("accountsChanged", reset);
-    };
-  }, []);
-  useEffect(() => {
-    if (busy || document.hidden) return;
-    const current = ++generation.current;
-    readPlan(id)
-      .then((p) => {
-        if (current === generation.current) setPlan(p);
-      })
-      .catch((err) => {
-        if (current === generation.current) {
-          setPlan(undefined);
-          fail(message(err));
-        }
-      });
-    return () => {
-      generation.current++;
-    };
-  }, [attempt, busy, id]);
+  const [status, show] = useState("");
 
-  async function submit(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault();
-    if (!plan || plan.waiting || plan.issued || busy) return;
-    const form = new FormData(e.currentTarget);
-    const issue = plan.values[0] > 0n;
+  useEffect(() => {
+    let live = true;
+    set(undefined);
     fail("");
+    readPlan(id).then(p => { if (live) set(p) }, e => { if (live) fail(message(e)) });
+    const reset = () => { set(undefined); reload(n => n + 1) };
+    window.addEventListener("focus", reset);
+    return () => { live = false; window.removeEventListener("focus", reset) };
+  }, [id, refresh]);
+
+  async function send(action: "propose" | "yes" | "no" | "execute", proposal = 0n, form?: FormData) {
+    if (!plan || busy) return;
+    lock(true);
+    show("");
     try {
-      const amounts = issue ? plan.values : labels.map((k) => parseUnits(String(form.get(k)), 6));
-      const [cap, initial, incentive, funding, unallocated] = amounts;
-      if (
-        !initial ||
-        !incentive ||
-        cap >= 1n << 208n ||
-        initial + incentive + funding + unallocated !== cap
-      )
-        throw Error("请核对上限与分项合计，创始和激励额度须大于零。");
-      if (issue && plan.founder !== plan.account) throw Error("创始地址与管理员不符，请核实。");
-      const prompt = [
-        issue ? "确认首次发行" : "冻结分配方案，确认后不可更改",
-        plan.address,
-        "创始地址 " + plan.account,
-        ...labels.map((l, i) => l + " " + formatUnits(amounts[i], 6)),
-      ].join("\n");
-      if (!window.confirm(prompt)) return;
-      lock(true);
+      const current = await projectAccount(id);
+      if (current.address !== plan.address || current.account !== plan.account || current.user !== plan.user)
+        throw Error("项目或账户已变化，请刷新。");
       const client = await wallet(plan.account);
-      const fresh = await readPlan(id);
-      if (
-        fresh.key !== plan.key ||
-        fresh.account !== plan.account ||
-        fresh.waiting ||
-        fresh.issued ||
-        fresh.founder !== plan.founder ||
-        fresh.values.some((v, i) => v !== plan.values[i])
-      )
-        throw Error("账户或方案已变化，请重新核对。");
       const target = { address: plan.address, abi };
-      localStorage.setItem(plan.key, "unknown");
-      try {
-        const hash = issue
-          ? await client.writeContract({ ...target, functionName: "issueFounders" })
-          : await client.writeContract({
-              ...target,
-              functionName: "configure",
-              args: [{ cap, founder: plan.account, initial, incentive, funding, unallocated }],
-            });
-        localStorage.setItem(plan.key, hash);
-      } catch (err) {
-        if (err instanceof BaseError && err.walk((cause) => cause instanceof UserRejectedRequestError))
-          localStorage.removeItem(plan.key);
-        throw err;
+      let hash;
+      if (action === "propose" && form) {
+        const source = Number(form.get("source")), targetPool = Number(form.get("target"));
+        const amount = parseUnits(String(form.get("amount")), 6);
+        const purpose = String(form.get("purpose")).trim();
+        if (source === targetPool || amount <= 0n || amount > plan.balances[source] || !purpose)
+          throw Error("请选择不同的额度池，核对可用量和用途。");
+        hash = await client.writeContract({ ...target, functionName: "proposeChange", args: [source, targetPool, amount, purpose] });
+      } else if (action === "execute") {
+        hash = await client.writeContract({ ...target, functionName: "executeChange", args: [proposal] });
+      } else {
+        hash = await client.writeContract({ ...target, functionName: "voteChange", args: [proposal, action === "yes"] });
       }
-    } catch (err) {
-      fail(message(err));
+      show("等待回执 " + hash);
+      const receipt = await reader.waitForTransactionReceipt({ hash });
+      show((receipt.status === "success" ? "已上链 " : "已回滚 ") + hash);
+      reload(n => n + 1);
+    } catch (e) {
+      show(prev => prev + " " + message(e));
     } finally {
       lock(false);
     }
   }
-  const issue = !!plan?.values[0];
+
+  function propose(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    void send("propose", 0n, new FormData(e.currentTarget));
+  }
+
   return (
-    <section className="mx-auto max-w-2xl px-5 py-10">
-      <Link className="text-sm text-muted-foreground underline" href={"/projects/" + id}>
-        返回项目详情
-      </Link>
-      <h1 className="mb-4 mt-6 text-3xl font-bold">份额分配与首发</h1>
-      {error && (
-        <p className="break-words text-destructive" role="alert">
-          {error}
-        </p>
-      )}
-      {!plan && !error && <p role="status">{busy ? "等待钱包确认…" : "读取最终状态…"}</p>}
-      {plan && (
-        <>
-          <p className="break-all text-sm text-muted-foreground">
-            最终块 {String(plan.height)} · {plan.address}
-          </p>
-          {plan.pending && plan.pending !== "unknown" && (
-            <code className="my-4 block break-all">{plan.pending}</code>
-          )}
-          {plan.reverted && <p role="alert">原交易已回滚，请核对后再提交。</p>}
-          {plan.waiting ? (
-            <div className="my-6 rounded-xl bg-muted p-5">
-              <p role="status">{plan.waiting}</p>
-              {plan.pending === "unknown" && (
-                <form
-                  className="mt-4 space-y-3"
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    const hash = String(new FormData(e.currentTarget).get("hash")) as `0x${string}`;
-                    try {
-                      const tx = await reader.getTransaction({ hash });
-                      if (
-                        getAddress(tx.from) !== plan.account ||
-                        !tx.to ||
-                        getAddress(tx.to) !== plan.address ||
-                        !["configure", "issueFounders"].includes(
-                          decodeFunctionData({ abi, data: tx.input }).functionName,
-                        )
-                      )
-                        throw Error("交易不属于当前项目的配置或首发。");
-                      localStorage.setItem(plan.key, hash);
-                      reload((n) => n + 1);
-                      fail("");
-                    } catch (err) {
-                      fail(message(err));
-                    }
-                  }}
-                >
-                  <label>
-                    钱包记录中的原交易哈希
-                    <Input name="hash" pattern="0x[a-fA-F0-9]{64}" required />
-                  </label>
-                  <Button>恢复交易</Button>
-                </form>
-              )}
-            </div>
-          ) : plan.issued ? (
-            <p className="my-6 font-semibold" role="status">
-              创始发行已最终确认
-            </p>
-          ) : (
-            <form onSubmit={submit}>
-              <p className="my-5 leading-7">
-                {issue
-                  ? "方案已最终确认。首次发行只发放创始额度。"
-                  : "请核对五项额度，确认后无法修改。贡献激励池供合并后发行，补池须经表决。"}
-              </p>
-              <p className="break-all rounded-xl bg-muted p-4 text-sm">
-                创始地址 {issue ? plan.founder : plan.account}
-              </p>
-              <fieldset disabled={busy} className="my-6 grid min-w-0 gap-4 sm:grid-cols-2">
-                {labels.map((k, i) => (
-                  <label key={k + issue} className="grid gap-2 text-sm font-medium">
-                    {k}
-                    <Input
-                      required
-                      name={k}
-                      inputMode="decimal"
-                      pattern="[0-9]+([.][0-9]{1,6})?"
-                      readOnly={issue}
-                      defaultValue={
-                        issue
-                          ? formatUnits(plan.values[i], 6)
-                          : ["10000000", "3000000", "1000000", "1000000", "5000000"][i]
-                      }
-                    />
-                  </label>
-                ))}
-              </fieldset>
-              {!issue && (
-                <Button type="reset" variant="ghost" disabled={busy} className="mb-3">
-                  恢复默认方案
-                </Button>
-              )}
-              <Button className="w-full" disabled={busy}>
-                {busy ? "请核对钱包…" : issue ? "确认首次发行" : "确认方案"}
-              </Button>
-            </form>
-          )}
-        </>
-      )}
-      <Button
-        variant="ghost"
-        className="mt-4"
-        disabled={busy}
-        onClick={() => {
-          fail("");
-          setPlan(undefined);
-          reload((n) => n + 1);
-        }}
-      >
-        重新核验
-      </Button>
+    <section className="mx-auto max-w-2xl space-y-6 break-all px-5 py-10">
+      <Link href={"/projects/" + id}>返回项目</Link>
+      <h1 className="text-3xl font-bold">额度调整与投票</h1>
+      <p>按提案前一区块的在外份额计票。投票一天，至少三分之二赞成后再等一天执行。调拨不改变总上限和已发行余额。</p>
+      <Button variant="ghost" disabled={busy} onClick={() => reload(n => n + 1)}>刷新链上状态</Button>
+      <p role="status">{status}</p>
+      {error && <p role="alert">{error}</p>}
+      {plan && <>
+        <p className="text-sm text-muted-foreground">合约 {plan.address}<br/>绑定钱包 {plan.account}</p>
+        <dl className="grid gap-3 rounded-2xl bg-muted p-5">
+          {pools.map((label, i) => <div key={label} className="flex justify-between">
+            <dt>{label} · 可调出</dt><dd>{units(plan.balances[i])} 枚</dd>
+          </div>)}
+        </dl>
+        {plan.isOwner && <form onSubmit={propose}>
+          <fieldset disabled={busy} className="grid gap-3">
+            <legend className="mb-3 text-xl font-semibold">发起提案</legend>
+            {["source", "target"].map((field, i) =>
+              <label key={field}>{i ? "调入" : "调出"}
+                <select className="ml-4 rounded-lg border bg-background p-2" name={field} defaultValue={i}>
+                  {pools.map((label, n) => <option key={label} value={n}>{label}</option>)}
+                </select>
+              </label>)}
+            <Input required name="amount" aria-label="数量" placeholder="份额数量" pattern="[0-9]+([.][0-9]{1,6})?" />
+            <Input required name="purpose" aria-label="用途" placeholder="公开用途" />
+            <Button>提交提案</Button>
+          </fieldset>
+        </form>}
+        <h2 className="text-xl font-semibold">提案记录</h2>
+        {!plan.changes.length && <p>还没有提案。</p>}
+        {plan.changes.map(p => <article className="space-y-2 border-t pt-4" key={String(p.id)}>
+          <h3>#{String(p.id)} · {pools[p.source]} → {pools[p.target]} · {units(p.amount)} 枚</h3>
+          <p>{p.purpose}</p>
+          <p>登记块 {p.height} · 赞成 {units(p.yes)} / 在外 {units(p.supply)} · 我的票权 {units(p.weight)}</p>
+          {p.executed ? <p>已执行</p> : plan.now < p.closes ? <>
+            <p>截止时间 {date(p.closes)}</p>
+            {p.voted ? <p>已投票</p> : p.weight > 0n && <div className="flex gap-2">
+              <Button disabled={busy} onClick={() => send("yes",p.id)}>赞成</Button>
+              <Button disabled={busy} variant="ghost" onClick={() => send("no",p.id)}>反对</Button>
+            </div>}
+          </> : p.yes * 3n < p.supply * 2n ? <p>未通过</p> : plan.now < p.closes + 86400n ?
+            <p>可执行时间 {date(p.closes + 86400n)}</p> :
+            <Button disabled={busy} onClick={() => send("execute",p.id)}>执行调拨</Button>}
+        </article>)}
+      </>}
     </section>
   );
 }

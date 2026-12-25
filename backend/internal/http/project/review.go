@@ -57,7 +57,7 @@ func (h Handler) ReviewPull(w http.ResponseWriter, r *http.Request) {
 	path := repoPath + "/pulls/" + strconv.FormatInt(n, 10)
 	var repo gitea.Repository
 	var pr gitea.PullRequest
-	if err := h.Git.DoRequest(ctx, http.MethodGet, repoPath, "", nil, &repo); err != nil {
+	if err := h.Git.DoRequest(ctx, http.MethodGet, repoPath, user.GiteaLogin, nil, &repo); err != nil {
 		fail(w, 502, "GITEA_UNAVAILABLE")
 		return
 	}
@@ -65,7 +65,7 @@ func (h Handler) ReviewPull(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, "REVIEW_STALE")
 		return
 	}
-	if err := h.Git.DoRequest(ctx, http.MethodGet, path, "", nil, &pr); err != nil {
+	if err := h.Git.DoRequest(ctx, http.MethodGet, path, user.GiteaLogin, nil, &pr); err != nil {
 		fail(w, 502, "GITEA_UNAVAILABLE")
 		return
 	}
