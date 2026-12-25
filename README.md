@@ -153,6 +153,14 @@ The check supports the registered Corporate contracts in this exercise. It requi
 
 Exit code 0 reports matching events and the observed block. Code 2 means no receipt yet and code 3 means a revert was observed. Treat other errors as unresolved. The command never changes either database record. The worker handles finality and settlement.
 
+### View personal contribution history
+
+`GET /api/v1/me/contributions` returns an `items` array ordered by decision time, newest first. The session's Gitea user ID determines which contributions are visible, including those in repositories owned by other users. A missing or expired session returns 401. A signed-in author with no contributions receives an empty array.
+
+Each registered contribution appears once, including zero rewards. Amounts are strings in the smallest share unit. Zero rewards have a null recipient. The symbol is `repository@owner`. At this checkpoint, `txHash` and `attempt` are null even for retried payouts.
+
+To exercise the API with separate sessions, set `HISTORY_TEST_DATABASE_URL` to a fresh local `cf_history_test` database over a Unix socket with migrations 000002–000007 applied. From `backend/`, run `go test -race -count=1 ./cmd/api -run '^TestContributionHistory$'`.
+
 ## Planned architecture
 
 ```text

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	identityhttp "github.com/JeanphiloGong/contribfund/internal/http/identity"
+	projecthttp "github.com/JeanphiloGong/contribfund/internal/http/project"
 	wallethttp "github.com/JeanphiloGong/contribfund/internal/http/wallet"
 	"github.com/JeanphiloGong/contribfund/internal/identity"
 	"github.com/ethereum/go-ethereum/accounts"
@@ -34,7 +35,7 @@ func TestWalletBinding(t *testing.T) {
 	defer pool.Close()
 	const origin = "https://contribfund.test"
 	handler := identityhttp.NewHandler(identity.NewStore(pool), nil, time.Minute, time.Hour)
-	router := apiRoutes(handler, wallethttp.Handler{Pool: pool, Origin: origin})
+	router := apiRoutes(handler, wallethttp.Handler{Pool: pool, Origin: origin}, projecthttp.Handler{Pool: pool})
 
 	exec := func(query string, args ...any) {
 		t.Helper()

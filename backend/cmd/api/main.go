@@ -105,7 +105,8 @@ func run() error {
 	}
 	defer chain.RPC.Close()
 
-	routes := apiRoutes(handler, wallethttp.Handler{Pool: pool, Origin: origin})
+	projects := projecthttp.Handler{Pool: pool, Git: gitClient, Chain: chain, Origin: origin, WebhookSecret: webhookSecret}
+	routes := apiRoutes(handler, wallethttp.Handler{Pool: pool, Origin: origin}, projects)
 	required := identityhttp.RequireAuthenticatedSession(store, time.Now)
 	// Load a session only when the browser supplies a cookie. The detail handler hides inactive projects from anonymous readers.
 	optional := func(next http.Handler) http.Handler {
@@ -117,7 +118,6 @@ func run() error {
 			next.ServeHTTP(w, r)
 		})
 	}
-	projects := projecthttp.Handler{Pool: pool, Git: gitClient, Chain: chain, Origin: origin, WebhookSecret: webhookSecret}
 	routes.With(required).Post("/api/v1/projects", projects.Create)
 	routes.With(optional).Get("/api/v1/projects/{project_id}", projects.Detail)
 	routes.With(optional).Get("/api/v1/projects/{owner}/{name}", projects.Detail)
@@ -143,9 +143,10 @@ func run() error {
 	return err
 }
 
-func apiRoutes(handler *identityhttp.Handler, wallet wallethttp.Handler) chi.Router {
+func apiRoutes(handler *identityhttp.Handler, wallet wallethttp.Handler, projects projecthttp.Handler) chi.Router {
 	routes := handler.Routes()
 	required := identityhttp.RequireAuthenticatedSession(handler.Store, handler.Now)
+	routes.With(required).Get("/api/v1/me/contributions", projects.History)
 	routes.With(required).Post("/api/v1/wallet-bindings/nonce", wallet.IssueBindingChallenge)
 	routes.With(required).Post("/api/v1/wallet-bindings/verify", wallet.VerifyAndBindWallet)
 	return routes
