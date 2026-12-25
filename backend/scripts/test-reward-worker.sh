@@ -77,7 +77,7 @@ FROM unnest(ARRAY[17,19,20]) n;
 SQL
 
 # Serve the Gitea fixture and inject RPC failures against the isolated node.
-python3 - "$LAB_DIR/url" <<'PY' &
+python3 - "$LAB_DIR/url" "$(cast sig 'contributionIssued(bytes32)')" <<'PY' &
 import json, os, sys
 from urllib.request import Request, urlopen
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -102,7 +102,7 @@ class Fixture(BaseHTTPRequestHandler):
         if method == "eth_call" and self.path in ("/state-mismatch", "/lock-mismatch"):
             reply = json.loads(result)
             data = reply["result"]
-            if self.path == "/state-mismatch" and len(data) == 66:
+            if self.path == "/state-mismatch" and rpc["params"][0]["input"].startswith(sys.argv[2]):
                 reply["result"] = f"0x{1 - int(data, 16):064x}"
             if self.path == "/lock-mismatch" and len(data) == 194:
                 reply["result"] = data[:-64] + "0" * 63 + "3"  # Cancelled
@@ -148,7 +148,7 @@ class Fixture(BaseHTTPRequestHandler):
             data = {"number": n, "merged": n != 19, "user": {"id": 9},
                     "head": {"sha": ("d" if n == 20 else "a") * 40},
                     "base": {"ref": "main", "repo": {"id": 7}},
-                    "merge_commit_sha": {18: "b", 21: "e"}.get(n, "c") * 40}
+                    "merge_commit_sha": {18: "b", 21: "e", 22: "f"}.get(n, "c") * 40}
         elif self.path.startswith(root + "/git/commits/"):
             data = {"sha": self.path.split("/")[-1]}
         else:
@@ -250,14 +250,19 @@ cast decode-transaction "$raw" --json | jq -e --arg executor "$executor" --arg t
 [[ $(cast rpc eth_getTransactionByHash "$tx_hash") == null ]]
 echo "Verified signed releaseReward transaction and hash"
 
+reserve_test_reward() {
+    local id=$1 pr=$2 reservation
+    reservation=$(send_to_token 'reserveReward(bytes32,address,uint256)' "0x00000000000000000000000000000000${id//-/}" "$author" 50000000)
+    lab_sql -c "INSERT INTO reward_decisions(decision_id,project_id,pr_number,head_sha,reviewer_id,
+        recipient_id,recipient,amount,reason,status,reserve_tx_hash)
+        SELECT '$id',project_id,$pr,head_sha,reviewer_id,recipient_id,recipient,amount,reason,'merging','$reservation'
+        FROM reward_decisions WHERE pr_number=18"
+    cast rpc anvil_mine 0x80 >/dev/null
+}
+
 # A pending signature prevents a second eligible PR from taking the same nonce.
 second=22222222-2222-4222-8222-222222222222
-second_hash=$(send_to_token 'reserveReward(bytes32,address,uint256)' "0x00000000000000000000000000000000${second//-/}" "$author" 50000000)
-lab_sql -c "INSERT INTO reward_decisions(decision_id,project_id,pr_number,head_sha,reviewer_id,
-    recipient_id,recipient,amount,reason,status,reserve_tx_hash)
-    SELECT '$second',project_id,21,head_sha,reviewer_id,recipient_id,recipient,amount,reason,'merging','$second_hash'
-    FROM reward_decisions WHERE decision_id='$decision'"
-cast rpc anvil_mine 0x80 >/dev/null
+reserve_test_reward "$second" 21
 check_resume() {
     "$LAB_DIR/worker" > "$LAB_DIR/round" 2>&1 || { cat "$LAB_DIR/round"; exit 1; }
     grep -Fq "$1" "$LAB_DIR/round" || { cat "$LAB_DIR/round"; exit 1; }
@@ -362,14 +367,10 @@ done
 [[ $(lab_sql -c 'SELECT count(*) FROM reward_attempts') == 1 ]]
 echo "Final payout confirmed exactly once despite a later wallet revocation"
 
-# The next PR can now use the executor. Revoke its grant while the signed payout is in flight.
-lab_sql -c "UPDATE wallet_bindings SET revoked_at=NULL"
-"$LAB_DIR/worker" > "$LAB_DIR/round" 2>&1
-grep -Fq "$second stored " "$LAB_DIR/round" || { cat "$LAB_DIR/round"; exit 1; }
-decision=$second
-for attempt in 1 2; do
+# Simulate an in-flight payout losing authorization before it is mined.
+revert_payout() {
     IFS='|' read -r tx_hash raw <<< "$(lab_sql -c "$stored_sql")"
-    [[ $(lab_sql -c "SELECT count(*) FROM reward_attempts WHERE decision_id='$second'") == "$attempt" ]]
+    [[ $(lab_sql -c "SELECT count(*) FROM reward_attempts WHERE decision_id='$decision'") == "$1" ]]
     check_receipt 2 "$tx_hash no receipt"
     send_to_token 'setRewardExecutor(address)' "$(cast address-zero)" >/dev/null
     cast publish --async "$raw" >/dev/null
@@ -386,11 +387,74 @@ for attempt in 1 2; do
     block_hash=$(cast receipt "$tx_hash" blockHash)
     "$LAB_DIR/worker" > "$LAB_DIR/round" 2>&1
     [[ $(lab_sql -c "$settlement WHERE tx_hash='$tx_hash'") == "retry|reverted|$block_hash" ]] || { cat "$LAB_DIR/round"; exit 1; }
+}
+
+# PR 21 keeps its original reservation through one revert and a successful retry.
+lab_sql -c "UPDATE wallet_bindings SET revoked_at=NULL"
+decision=$second
+lock=0x00000000000000000000000000000000${decision//-/}
+evidence="SELECT reserve_tx_hash,'0x'||encode(merge_key,'hex'),recipient,amount,merge_sha
+    FROM reward_decisions JOIN contributions USING(project_id,decision_id) WHERE decision_id='$decision'"
+original=$(lab_sql -c "$evidence")
+IFS='|' read -r reserve_hash key _ <<< "$original"
+"$LAB_DIR/worker" > "$LAB_DIR/round" 2>&1
+grep -Fq "$decision stored " "$LAB_DIR/round" || { cat "$LAB_DIR/round"; exit 1; }
+revert_payout 1
+failed_hash=$tx_hash
+failed_block=$block_hash
+before=$(cast call "$token" 'balanceOf(address)(uint256)' "$author" | cut -d' ' -f1)
+[[ $(cast call "$token" 'reservations(bytes32)(address,uint256,uint8)' "$lock" | tail -1) == 1 ]]
+[[ $(cast call "$token" 'contributionIssued(bytes32)(bool)' "$key") == false ]]
+"$LAB_DIR/worker" > "$LAB_DIR/round" 2>&1
+grep -Fq "$decision paused: executor unavailable" "$LAB_DIR/round"
+send_to_token 'setRewardExecutor(address)' "$executor" >/dev/null
+cast rpc anvil_mine 0x80 >/dev/null
+
+# A consumed contribution key must stop a new signature even after reauthorization.
+ETH_RPC_URL="$GITEA/state-mismatch" "$LAB_DIR/worker" > "$LAB_DIR/round" 2>&1
+grep -Fq "$decision paused: contribution already issued" "$LAB_DIR/round"
+[[ $(lab_sql -c "SELECT count(*) FROM reward_attempts WHERE decision_id='$decision'") == 1 ]]
+"$LAB_DIR/worker" > "$LAB_DIR/round" 2>&1
+IFS='|' read -r tx_hash raw <<< "$(lab_sql -c "$stored_sql")"
+grep -Fq "$decision stored $tx_hash" "$LAB_DIR/round" || { cat "$LAB_DIR/round"; exit 1; }
+[[ $tx_hash != "$failed_hash" && $tx_hash != "$reserve_hash" ]]
+check_receipt 2 "$tx_hash no receipt"
+"$LAB_DIR/worker" > "$LAB_DIR/round" 2>&1
+grep -Fq "broadcast $tx_hash" "$LAB_DIR/round" || { cat "$LAB_DIR/round"; exit 1; }
+cast rpc anvil_mine 0x80 >/dev/null
+check_receipt 0 "$tx_hash Awarded and Transfer match"
+height=$(cast receipt "$tx_hash" blockNumber)
+block_hash=$(cast receipt "$tx_hash" blockHash)
+for _ in 1 2; do
+    "$LAB_DIR/worker" > "$LAB_DIR/round" 2>&1
+    [[ $(lab_sql -c "$settlement WHERE decision_id='$decision' AND tx_hash='$failed_hash'") == "confirmed|reverted|$failed_block" ]]
+    [[ $(lab_sql -c "$settlement WHERE decision_id='$decision' AND tx_hash='$tx_hash'") == "confirmed|confirmed|$block_hash" ]]
+done
+[[ $(lab_sql -c "SELECT count(*) FROM reward_attempts WHERE decision_id='$decision'") == 2 ]]
+[[ $(lab_sql -c "$evidence") == "$original" ]]
+[[ $(cast call --block "$height" "$token" 'reservations(bytes32)(address,uint256,uint8)' "$lock" | tail -1) == 2 ]]
+[[ $(cast call --block "$height" "$token" 'contributionIssued(bytes32)(bool)' "$key") == true ]]
+[[ $(cast call --block "$height" "$token" 'balanceOf(address)(uint256)' "$author" | cut -d' ' -f1) == "$((before + 50000000))" ]]
+[[ $(cast call --block "$height" "$token" 'totalSupply()(uint256)' | cut -d' ' -f1) == 400000000 ]]
+[[ $(cast call --block "$height" "$token" 'remainingRewards()(uint256)' | cut -d' ' -f1) == 300000000 ]]
+cast logs --json --address "$token" --from-block 0 "$(cast sig-event 'Awarded(bytes32,bytes32,address,uint256)')" "$lock" "$key" |
+    jq -e --arg hash "$tx_hash" 'length == 1 and .[0].transactionHash == $hash' >/dev/null
+[[ $(cast block "$height" --field hash) == "$block_hash" ]]
+echo "PR 21: one finalized retry paid the original recipient exactly once"
+
+# PR 22 exhausts both attempts and remains available for manual review.
+decision=33333333-3333-4333-8333-333333333333
+reserve_test_reward "$decision" 22
+"$LAB_DIR/worker" > "$LAB_DIR/round" 2>&1
+for attempt in 1 2; do
+    revert_payout "$attempt"
     send_to_token 'setRewardExecutor(address)' "$executor" >/dev/null
     cast rpc anvil_mine 0x80 >/dev/null
     "$LAB_DIR/worker" > "$LAB_DIR/round" 2>&1
 done
-grep -Fq "$second paused: decision, binding or attempt history changed" "$LAB_DIR/round"
-[[ $(lab_sql -c "SELECT count(*) FROM reward_attempts WHERE decision_id='$second'") == 2 ]]
-[[ $(cast nonce "$executor") == 3 ]]
+grep -Fq "$decision paused: decision, binding or attempt history changed" "$LAB_DIR/round"
+[[ $(lab_sql -c "SELECT count(*) FROM reward_attempts WHERE decision_id='$decision'") == 2 ]]
+[[ $(lab_sql -c "SELECT count(*) FROM reward_attempts WHERE decision_id='$decision' AND status='reverted' AND block_hash IS NOT NULL") == 2 ]]
+[[ $(lab_sql -c "SELECT status FROM reward_decisions WHERE decision_id='$decision'") == retry ]]
+[[ $(cast nonce "$executor") == 5 ]]
 echo "Final reverts preserved both hashes and allowed only one retry"

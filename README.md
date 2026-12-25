@@ -133,6 +133,18 @@ For this Corporate-only database, settlement requires matching `Awarded` and min
 
 An explicit finalized revert with the original lock still active and the key unused marks the attempt `reverted` and the decision `retry`. Only one additional signature is allowed. A second revert requires manual review. Missing receipts, conflicting evidence and block changes leave both records `submitted`.
 
+The local replay exercises both outcomes. PR 21 retains its original lock after a revert. Once the executor grant is restored and finalized, the worker verifies eligibility again, signs a new payout and broadcasts it on the next pass. The database keeps both transaction hashes, and the chain records one `Awarded` event. PR 22 reverts twice and stays in `retry` without a third signature.
+
+To inspect all attempts for a decision, set `DECISION_ID` to its UUID and run the following query.
+
+```bash
+psql -X "$LAB_DB" -v ON_ERROR_STOP=1 -v id="$DECISION_ID" <<'SQL'
+SELECT d.status AS decision_status, t.status AS attempt_status, t.tx_hash, t.block_hash
+FROM reward_decisions d JOIN reward_attempts t USING (decision_id)
+WHERE d.decision_id = :'id' ORDER BY t.created_at;
+SQL
+```
+
 ### Inspect a reward receipt
 
 From the repository root, set `LAB_DB`, `ETH_RPC_URL` and `DECISION_ID` to the isolated database, local chain 44005 endpoint and reward decision UUID. Run `backend/scripts/verify-reward-receipt.sh` with `psql`, `cast` and `jq` installed. It reads the latest payout hash and original decision without accessing the signing key or signed transaction.
