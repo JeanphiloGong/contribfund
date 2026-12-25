@@ -2,11 +2,11 @@
 <html lang="zh-Hans">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>持仓与稀释 · CF-Lab</title>
+<title>融资与估值 · CF-Lab</title>
 <style>
   * { box-sizing: border-box }
   body { margin: 0; background: #f4f6f5; color: #142f31; font: 15px/1.6 system-ui,sans-serif }
-  main { max-width: 880px; margin: auto; padding: 32px 16px }
+  main { max-width: 954px; margin: auto; padding: 32px 16px }
   header,.row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px }
   header { border-bottom: 1px solid #cbd8d6; padding-bottom: 12px }
   h1,h2,p { margin: 0 }
@@ -35,12 +35,94 @@
     .metrics { grid-template-columns: 1fr 1fr }
     .options { gap: 5px }
   }
+
+  body { font-variant-numeric: tabular-nums }
+  h1 { font-size: clamp(24px,3vw,32px); letter-spacing: -.02em }
+  header b { letter-spacing: .04em }
+  .fields { display: grid; gap: 14px; grid-template-columns: repeat(3,minmax(0,1fr)); margin-top: 16px }
+  input[type=text] { padding: 10px; border: 1px solid #acbdb8; border-radius: 7px; font: inherit; font-weight: 600; color: #163538 }
+  input[aria-invalid=true] { border-color: #ac3218 }
+  .summary { background: #103e3b; color: white; border-radius: 10px; padding: 18px; margin: 4px 0 18px }
+  .summary small { color: #c3dbd5 }
+  .summary strong { color: white }
+  .summary div:nth-child(2) strong { color: #91edbb }
+  .chart { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 10px; margin: 16px 0 }
+  .track { display: flex; height: 20px; border-radius: 5px; overflow: hidden; background: #edf0ef }
+  .track span { min-width: 0 }
+  .dot { width: 10px; height: 10px; display: inline-block; margin-right: 6px; border-radius: 2px }
+  .details { overflow-x: auto }
+  .swipe { display: none }
+  @media(max-width:640px) { .swipe { display: block; margin: 6px 0 } }
+  .details table { min-width: 555px; margin: 0 0 12px }
+  .hint { font-size: 13px }
+  .err { color: #a23117 }
+  .err:not(:empty) { margin-bottom: 10px }
+  .muted { border-top: 1px solid #dce6e0; padding-top: 16px }
+  .link { background: #e5f4ef; color: #075e48; border-color: #d6e9e3 }
+  strong { overflow-wrap: anywhere }
+  details { margin: 24px 0 }
+  summary { cursor: pointer; font-weight: 600 }
+  @media(max-width:650px) {
+    .fields { grid-template-columns: 1fr 1fr; gap: 5px 10px }
+    .fields label:last-child { grid-column: 1/-1 }
+    .summary { padding: 13px }
+    .summary div:last-child { grid-column: 1/-1 }
+    .summary strong { font-size: 19px }
+    .chart { font-size: 13px }
+  }
 </style>
 <main>
-  <header><b>ContribFund　/　CF-Lab</b><small>C.12　·　Anvil 44005 离线样例</small></header>
+  <header><b>ContribFund　/　CF-Lab</b><small>C.13　/　离线实验</small></header>
   <section>
     <div class="row">
-      <h1>持仓与稀释</h1>
+      <h1>融资与估值</h1>
+      <button id="restore">恢复初始值</button>
+    </div>
+    <p>第 9 块 · 在外 350 股 · 本轮上限 100 股 · 授权上限 1,000 股</p>
+    <div id="terms" class="fields">
+      <label>认购单价（U / 股）<input id="price" type="text" inputmode="decimal" value="2"></label>
+      <label>Bob 认购量（股）<input id="units" type="text" inputmode="decimal" value="50"></label>
+      <label>假设市价（U / 股）<input id="market" type="text" inputmode="decimal" placeholder="留空表示无成交"></label>
+    </div>
+    <p role="alert" class="err" id="warning"></p>
+    <div class="metrics summary" aria-live="polite">
+      <div><small>投前估值 · U</small><strong id="pre"></strong></div>
+      <div><small>预计到账 · U</small><strong id="raised"></strong></div>
+      <div><small>投后估值 · U</small><strong id="post"></strong></div>
+    </div>
+    <div class="row">
+      <h2>股份结构</h2>
+      <small>本轮只模拟 Bob 的一笔认购</small>
+    </div>
+    <div class="chart" aria-hidden="true">
+      <span>投前</span><div class="track" id="barBefore"></div><b>350 股</b>
+      <span>投后</span><div class="track" id="barAfter"></div><b id="newTotal"></b>
+    </div>
+    <small class="swipe">左右滑动表格查看持仓价值 →</small>
+    <div class="details" tabindex="0" role="region" aria-label="各持有人持股与持仓价值，窄屏可横向滚动">
+      <table>
+        <thead><tr><th>持有人</th><th>投前占比</th><th>投后股数</th><th>投后占比</th><th>按认购价 · U</th><th>按参考价 · U</th></tr></thead>
+        <tbody id="owners"></tbody>
+      </table>
+    </div>
+    <p id="impact"></p>
+    <div class="row muted" style="margin-top:20px">
+      <h2>市场情景</h2>
+      <div><button id="trade" class="link">使用成交样例</button> <button id="clear">无成交</button></div>
+    </div>
+    <div class="metrics" aria-live="polite">
+      <div><small id="source">暂无成交</small><strong id="reference"></strong></div>
+      <div><small>投后流通市值 · U</small><strong id="capitalization"></strong></div>
+      <div><small>按上限估算 FDV · U</small><strong id="fdv"></strong></div>
+    </div>
+    <p id="explain"></p>
+    <p class="hint">离线试算不会更改已批准的报价或实际持仓。市场情景仅用于对比，未连接实时行情。</p>
+  </section>
+  <details>
+    <summary>C.12　查看原始持仓与后续增发模拟</summary>
+  <section>
+    <div class="row">
+      <h2>持仓与稀释</h2>
       <label>查看持有人
         <select id="holder">
           <option value="alice">Alice</option>
@@ -71,6 +153,7 @@
     <p id="formula" aria-live="polite"></p>
     <p>假设新增股份全部发给其他人，未分配额度须先表决调拨再发行。模拟值不用于当前投票和分红。</p>
   </section>
+  </details>
 </main>
 <script>
   // Whole shares from a local jean/lab replay. Each row uses eligibleAt and outstandingAt at one block.
@@ -144,5 +227,121 @@
     };
   }
   render();
+
+  // C.13 uses a separate, pre-subscription snapshot. C.12 rows contain whole shares.
+  const start = snapshots.find(row => row.block === 9);
+  const scale = 1_000_000n;
+  const limit = 100n * scale;
+  const before = start.outstanding * scale;
+  const cap = base.cap * scale;
+  const empty = "—";
+  let sample = false;
+
+  function parseUnits(text) {
+    if (!/^\d+(?:\.\d{1,6})?$/.test(text)) return null;
+    const [whole, fraction = ""] = text.split(".");
+    return BigInt(whole) * scale + BigInt(fraction.padEnd(6, "0"));
+  }
+
+  function format(value) {
+    const fraction = String(value % scale).padStart(6, "0").replace(/0+$/, "");
+    return (value / scale).toLocaleString("en-US") + (fraction ? "." + fraction : "");
+  }
+
+  function valueOfShares(quantity, price) {
+    return format(quantity * price / scale);
+  }
+
+  function quote(price, units) {
+    const after = before + units;
+    const due = (units * price + scale - 1n) / scale;
+    return { after, due, pre: valueOfShares(before, price), post: valueOfShares(after, price) };
+  }
+
+  function calculate() {
+    const price = parseUnits(byId("price").value);
+    const units = parseUnits(byId("units").value);
+    const input = byId("market").value;
+    byId("market").placeholder = sample ? "已采用成交样例" : "留空表示无成交";
+    const market = sample ? 30n * scale / 10n : parseUnits(input);
+    const errors = [];
+    for (const [key, invalid, message] of [
+      ["price", !price, "请输入正数认购单价，最多六位小数。"],
+      ["units", units === null || units > limit, "请输入 0 至 100 股，最多六位小数。"],
+      ["market", input !== "" && !market, "假设市价须为正数，最多六位小数。"],
+    ]) {
+      byId(key).setAttribute("aria-invalid", String(invalid));
+      if (invalid) errors.push(message);
+    }
+    byId("warning").textContent = errors.join(" ");
+    const result = price && units !== null && units <= limit ? quote(price, units) : null;
+    byId("pre").textContent = result ? result.pre : empty;
+    byId("raised").textContent = result ? format(result.due) : empty;
+    byId("post").textContent = result ? result.post : empty;
+    byId("newTotal").textContent = result ? format(result.after) + " 股" : empty;
+    byId("source").textContent = sample ? "成交样例 · U / 股" : input === "" ? "暂无成交" : "假设市价 · U / 股";
+    byId("reference").textContent = market ? format(market) : empty;
+    byId("capitalization").textContent = result && market ? valueOfShares(result.after, market) : empty;
+    byId("fdv").textContent = market ? valueOfShares(cap, market) : empty;
+    byId("explain").textContent = sample ? "独立成交样例中 30 U 换 10 股，单价为 3 U。只取价格作对照，不把这次交易计入融资。" :
+      market ? "手填的假设市价只影响市场估算，不改变认购单价或金库到账。" :
+      "缺少有效价格时，市值、FDV 和按参考价计算的持仓价值留空。";
+
+    const people = [
+      ["创始人", start.founder * scale, "#087964"],
+      ["Alice", start.alice * scale, "#e7a13e"],
+      ["Bob", start.bob * scale, "#5381d0"],
+    ];
+    const owners = byId("owners");
+    owners.replaceChildren();
+    byId("barBefore").replaceChildren();
+    byId("barAfter").replaceChildren();
+    for (const [name, old, color] of people) {
+      const held = result ? old + (name === "Bob" ? units : 0n) : null;
+      const row = owners.insertRow();
+      const label = row.insertCell();
+      const dot = document.createElement("span");
+      dot.className = "dot";
+      dot.style.background = color;
+      label.append(dot, name);
+      row.insertCell().textContent = percent(old, before);
+      row.insertCell().textContent = result ? format(held) : empty;
+      row.insertCell().textContent = result ? percent(held, result.after) : empty;
+      row.insertCell().textContent = result ? valueOfShares(held, price) : empty;
+      row.insertCell().textContent = result && market ? valueOfShares(held, market) : empty;
+      for (const [id, quantity] of [["barBefore", old], ["barAfter", held]]) {
+        if (!quantity) continue;
+        const part = document.createElement("span");
+        part.style.background = color;
+        part.style.flexGrow = String(quantity);
+        byId(id).append(part);
+      }
+    }
+    byId("impact").textContent = !result ? "请先核对认购条款。" :
+      units === 0n ? "仅开轮时，供应和持股比例保持不变。" :
+      "Alice 仍持有 50 股，持股比例下降 " +
+      percent(start.alice * scale * units, before * result.after).slice(0, -1) + " 个百分点。";
+  }
+
+  byId("terms").oninput = event => {
+    if (event.target.id === "market") sample = false;
+    calculate();
+  };
+  byId("trade").onclick = () => {
+    byId("market").value = "";
+    sample = true;
+    calculate();
+  };
+  byId("clear").onclick = () => {
+    byId("market").value = "";
+    sample = false;
+    calculate();
+  };
+  byId("restore").onclick = () => {
+    byId("price").value = "2";
+    byId("units").value = "50";
+    byId("clear").click();
+  };
+  calculate();
 </script>
 </html>
