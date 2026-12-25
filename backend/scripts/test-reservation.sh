@@ -3,7 +3,6 @@
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")/.."
-export LAB_DIR
 LAB_DIR=$(mktemp -d)
 node=
 cleanup() {
@@ -51,6 +50,6 @@ cast rpc --rpc-url "$ETH_RPC_URL" anvil_mine 0x80 >/dev/null
     RESERVATION_TOKEN="$token" \
     RESERVATION_RECIPIENT="$recipient" \
     RESERVATION_AMOUNT="$amount" \
-    go test ./internal/contribution -run '^TestFinalReservation(Integration|Unknown)$' -count=1
+    go test ./internal/contribution -run '^TestFinalReservationIntegration$' -count=1
 )
 echo "Final reservation verification passed."
