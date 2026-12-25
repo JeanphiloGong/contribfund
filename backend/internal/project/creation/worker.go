@@ -71,14 +71,15 @@ func (worker Worker) process(ctx context.Context, id string) error {
 			_ = conn.Hijack().Close(cleanup)
 		}
 	}()
-	var owner, name, symbol, wallet, status string
+	var owner, name, wallet, status string
 	var repository *int64
-	var signed []byte
+	var signed, signature []byte
+	var allocation aevum.Allocation
 	err = conn.QueryRow(ctx, `
-        SELECT p.gitea_owner,p.name,p.gitea_repository_id,c.token_symbol,c.initial_owner,c.status,c.signed_transaction
+        SELECT p.gitea_owner,p.name,p.gitea_repository_id,c.initial_owner,c.status,c.signed_transaction,c.allocation,c.plan_signature
         FROM projects p JOIN project_contracts c USING (project_id)
         WHERE project_id=$1 AND c.status IN ('pending','deploying')`, id).
-		Scan(&owner, &name, &repository, &symbol, &wallet, &status, &signed)
+		Scan(&owner, &name, &repository, &wallet, &status, &signed, &allocation, &signature)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -97,12 +98,17 @@ func (worker Worker) process(ctx context.Context, id string) error {
 		_, err = conn.Exec(ctx, "UPDATE projects SET gitea_repository_id=$2 WHERE project_id=$1", id, repo.ID)
 		return err
 	}
+	plan, err := allocation.Plan()
+	if err != nil {
+		return err
+	}
+	symbol := name + "@" + owner
 	if status == "pending" {
 		var busy bool
 		if err := conn.QueryRow(ctx, "SELECT EXISTS (SELECT FROM project_contracts WHERE status='deploying')").Scan(&busy); err != nil || busy {
 			return err
 		}
-		newTx, err := worker.Chain.SignDeployment(ctx, owner+"/"+name, symbol, common.HexToAddress(wallet))
+		newTx, err := worker.Chain.SignDeployment(ctx, owner+"/"+name, symbol, common.HexToAddress(wallet), plan, signature)
 		if err != nil {
 			return err
 		}
@@ -146,7 +152,7 @@ func (worker Worker) process(ctx context.Context, id string) error {
 		_, err = conn.Exec(ctx, "UPDATE project_contracts SET status='failed' WHERE project_id=$1", id)
 		return err
 	}
-	if err = worker.Chain.CheckDeployment(ctx, &transaction, receipt, owner+"/"+name, symbol, common.HexToAddress(wallet)); err != nil {
+	if err = worker.Chain.CheckDeployment(ctx, &transaction, receipt, owner+"/"+name, symbol, common.HexToAddress(wallet), plan); err != nil {
 		return err
 	}
 	_, err = conn.Exec(ctx, `UPDATE project_contracts SET status='deployed',contract_address=$2

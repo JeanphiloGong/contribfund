@@ -1,5 +1,9 @@
 # ContribFund
 
+## Contract workspaces
+
+See [the release lock and offline build](templates/README.md). The Solidity SDK and five official templates now live in independent repositories under JeanphiloGong. Develop the market in this platform repository. Use the pinned deployment artifacts for integration tests.
+
 ContribFund turns verified contributions to a Git repository into project-specific on-chain shares.
 
 A maintainer creates a project through ContribFund, defines the contribution and redemption rules, and funds the project treasury. Contributors work through the connected Gitea repository as usual. After a pull request is reviewed and merged, ContribFund verifies the merge evidence and records the contributor's project share. Contributors can hold their shares or redeem part of them according to the project's published rules.
