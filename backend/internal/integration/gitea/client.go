@@ -33,11 +33,12 @@ type PullRequest struct {
 	Head struct {
 		SHA string `json:"sha"`
 	} `json:"head"`
-	Number int64  `json:"number"`
-	Title  string `json:"title"`
-	Merged bool   `json:"merged"`
-	State  string `json:"state"`
-	Author struct {
+	Number   int64  `json:"number"`
+	Title    string `json:"title"`
+	Merged   bool   `json:"merged"`
+	MergeSHA string `json:"merge_commit_sha"`
+	State    string `json:"state"`
+	Author   struct {
 		ID    int64  `json:"id"`
 		Login string `json:"login"`
 	} `json:"user"`

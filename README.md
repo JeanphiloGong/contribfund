@@ -79,6 +79,16 @@ cast publish --async "$(cat "$LAB_DIR/cancel")"
 
 After finality, run `backend/scripts/cancel-reward.sh confirm`. If the outcome is unknown, track the stored hash and keep the signed bytes. A reverted cancellation stays in `cancelling` for manual review. Once `cancelled`, retain the old record and use a new decision ID for the newly reviewed commit.
 
+### Verify a merged pull request
+
+From the repository root, export `LAB_DB` for the isolated PostgreSQL database, `GITEA` for the registered Gitea site root and `DECISION_ID` for the original review decision. Run `backend/scripts/verify-merge.sh` with Bash, psql, curl, jq and Go. This exercise uses a public test repository.
+
+The script reads a decision in `merging`, checks the registered repository, default branch, PR number, author and reviewed head, then looks up the actual merge commit. Only a matching merge produces the decision ID, head, author, merge SHA and contribution key for registration. Failed checks leave the decision and any reward lock unchanged.
+
+To reproduce the key alone, run `REPO_ID=42 DEFAULT_BRANCH=main go run ./cmd/merge-key < "$PR_JSON"` from `backend/` with the verified PR response and its actual repository and branch. This calculation alone cannot authorize a reward.
+
+To replay the verification against a simulated Gitea server, set `MERGE_TEST_DATABASE_URL` to a fresh local PostgreSQL database named `cf_merge_test` over a Unix socket, apply migrations 000002–000006 and run `go test -count=1 ./cmd/merge-key` from `backend/`.
+
 ## Planned architecture
 
 ```text
