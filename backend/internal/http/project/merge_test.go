@@ -78,7 +78,7 @@ func testMergePull(t *testing.T, h Handler, projectID, token string) {
 	h.Git = gitea.Client{BaseURL: remote.URL, HTTP: remote.Client()}
 	var lock atomic.Value
 	lock.Store("latest")
-	const adminAddress = "0x5555555555555555555555555555555555555555"
+	const adminAddress = "0x1111111111111111111111111111111111111111"
 	const contract = "0x3333333333333333333333333333333333333333"
 	var calls, simulations, ownerReads atomic.Int32
 	rpc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -212,17 +212,21 @@ func testMergePull(t *testing.T, h Handler, projectID, token string) {
 	if err := h.Pool.QueryRow(t.Context(), "SELECT count(*) FROM reward_decisions").Scan(&count); err != nil || count != 0 || writes.Load() != 0 {
 		t.Fatalf("blocked request had side effects: %d %v", count, err)
 	}
+	beforeZero := ownerReads.Load()
 	check(request("17", zero), 202, `"needsReview":false`)
 	check(request("17", zero), 409, "DECISION_EXISTS")
 	check(reserve(token, "17", "", ""), 200, `"merged":false`)
 	merged.Store(true)
 	check(reserve(token, "17", "", ""), 200, `"merged":true`)
 	merged.Store(false)
-	if writes.Load() != 1 || calls.Load() != 0 || ownerReads.Load() != 0 {
+	if writes.Load() != 1 || calls.Load() != 0 || ownerReads.Load() != beforeZero {
 		t.Fatal("zero reward must merge once without RPC")
 	}
 	sql(`INSERT INTO wallet_bindings(binding_id,user_id,chain_id,wallet_address,nonce_hash,verified_at,created_at)
  SELECT gen_random_uuid(),user_id,44005,$1,repeat('b',64),now(),now() FROM users WHERE gitea_user_id=18`, address)
+	sql("UPDATE wallet_bindings SET revoked_at=now() WHERE wallet_address=$1", adminAddress)
+	check(request("18", reward), 403, "REWARD_NOT_AUTHORIZED")
+	sql("UPDATE wallet_bindings SET revoked_at=NULL WHERE wallet_address=$1", adminAddress)
 	first := request("18", reward)
 	check(first, 202, `"status":"reserving"`)
 	var decision struct{ DecisionID string }
@@ -231,50 +235,53 @@ func testMergePull(t *testing.T, h Handler, projectID, token string) {
 	}
 	resume := `{"decisionId":"` + decision.DecisionID + `",` + reward[1:]
 	check(request("18", resume), 409, "DECISION_NOT_READY")
-	// The signer is neither the project owner nor the PR author.
-	adminID := uuid.NewString()
-	admin, err := identity.NewSession(adminID, time.Now(), time.Hour)
+
+	// Even the current share owner cannot take over another reviewer's decision.
+	otherID := uuid.NewString()
+	other, err := identity.NewSession(otherID, time.Now(), time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
 	sql(`INSERT INTO users (user_id,gitea_user_id,gitea_login,created_at,updated_at)
-  VALUES ($1,19,'dana',now(),now())`, adminID)
+  VALUES ($1,19,'dana',now(),now())`, otherID)
 	sql(`INSERT INTO sessions (session_id_hash,user_id,expires_at,last_seen_at,created_at)
-  VALUES ($1,$2,$3,now(),now())`, admin.Hash, adminID, admin.ExpiresAt)
+  VALUES ($1,$2,$3,now(),now())`, other.Hash, otherID, other.ExpiresAt)
 	query := "?decisionId=" + decision.DecisionID
 	prepare := `{"decisionId":"` + decision.DecisionID + `"}`
+	check(reserve(token, "18", "", ""), 200, `"canSign":true`)
+	check(reserve(other.Token, "18", query, ""), 404, "DECISION_NOT_FOUND")
+	check(reserve(other.Token, "18", "", prepare), 404, "DECISION_NOT_FOUND")
+	check(reserve(token, "17", query, ""), 404, "DECISION_NOT_FOUND")
+	sql("UPDATE wallet_bindings SET user_id=$1 WHERE wallet_address=$2", otherID, adminAddress)
+	check(reserve(other.Token, "18", query, ""), 404, "DECISION_NOT_FOUND")
+	check(reserve(other.Token, "18", "", prepare), 404, "DECISION_NOT_FOUND")
 	check(reserve(token, "18", "", ""), 200, `"canSign":false`)
-	check(reserve(token, "18", "", prepare), 403, "ADMIN_REQUIRED")
-	check(reserve(admin.Token, "18", query, ""), 404, "DECISION_NOT_FOUND")
-	sql(`INSERT INTO wallet_bindings(binding_id,user_id,chain_id,wallet_address,nonce_hash,verified_at,created_at)
-  VALUES (gen_random_uuid(),$1,44005,$2,repeat('d',64),now(),now())`, adminID, adminAddress)
-	check(reserve(admin.Token, "18", "", ""), 404, "DECISION_NOT_FOUND")
-	check(reserve(admin.Token, "17", query, ""), 404, "DECISION_NOT_FOUND")
-	check(reserve(admin.Token, "18", query, ""), 200, `"canSign":true`)
-	check(reserve(admin.Token, "18", "", resume), 400, "INVALID_JSON")
-	check(reserve(admin.Token, "18", "", prepare[:len(prepare)-1]+`,"txHash":"0x1234"}`), 422, "INVALID_TX_HASH")
+	check(reserve(token, "18", "", prepare), 403, "REWARD_NOT_AUTHORIZED")
+	sql("UPDATE wallet_bindings SET user_id=(SELECT user_id FROM users WHERE gitea_user_id=17) WHERE wallet_address=$1", adminAddress)
+	check(reserve(token, "18", "", resume), 400, "INVALID_JSON")
+	check(reserve(token, "18", "", prepare[:len(prepare)-1]+`,"txHash":"0x1234"}`), 422, "INVALID_TX_HASH")
 	ci.Store("pending")
-	check(reserve(admin.Token, "18", "", prepare), 409, "MERGE_BLOCKED")
+	check(reserve(token, "18", "", prepare), 409, "MERGE_BLOCKED")
 	ci.Store("success")
 	sql("UPDATE wallet_bindings SET revoked_at=now() WHERE wallet_address=$1", address)
-	check(reserve(admin.Token, "18", "", prepare), 409, "WALLET_CHANGED")
+	check(reserve(token, "18", "", prepare), 409, "WALLET_CHANGED")
 	sql("UPDATE wallet_bindings SET revoked_at=NULL WHERE wallet_address=$1", address)
 	data := fmt.Sprintf("0xf2afc9d7%064s%064s%064x", strings.ReplaceAll(decision.DecisionID, "-", ""), address[2:], 50000000)
-	prepared := reserve(admin.Token, "18", "", prepare)
+	prepared := reserve(token, "18", "", prepare)
 	check(prepared, 200, `"data":"`+data+`"`)
 	check(prepared, 200, `"from":"`+adminAddress+`"`)
 	check(prepared, 200, `"to":"`+contract+`"`)
 	pending := prepare[:len(prepare)-1] + `,"txHash":"0x` + strings.Repeat("a", 64) + `"}`
 	ci.Store("failure")
-	check(reserve(admin.Token, "18", "", pending), 202, `"recorded":false`)
+	check(reserve(token, "18", "", pending), 202, `"recorded":false`)
 	ci.Store("success")
 	check(reserve(token, "18", "", ""), 200, `"txHash":""`)
 	if simulations.Load() != 1 || writes.Load() != 1 {
 		t.Fatal("expected one simulation and no additional merge")
 	}
 	sql("UPDATE reward_decisions SET reserve_tx_hash='0x'||repeat('c',64) WHERE decision_id=$1", decision.DecisionID)
-	check(reserve(admin.Token, "18", "", pending), 409, "LOCK_ALREADY_RECORDED")
-	check(reserve(admin.Token, "18", "", prepare), 409, "LOCK_ALREADY_RECORDED")
+	check(reserve(token, "18", "", pending), 409, "LOCK_ALREADY_RECORDED")
+	check(reserve(token, "18", "", prepare), 409, "LOCK_ALREADY_RECORDED")
 	allowed.Store(false)
 	check(request("18", resume), 409, "MERGE_BLOCKED")
 	allowed.Store(true)
@@ -289,6 +296,12 @@ func testMergePull(t *testing.T, h Handler, projectID, token string) {
 		t.Fatal("invalid lock or stale permission allowed merge")
 	}
 	lock.Store("valid")
+	sql("UPDATE wallet_bindings SET wallet_address='0x'||repeat('5',40) WHERE wallet_address=$1", adminAddress)
+	check(reserve(token, "18", "", pending), 403, "REWARD_NOT_AUTHORIZED")
+	check(request("18", resume), 403, "REWARD_NOT_AUTHORIZED")
+	check(reserve(token, "18", "", ""), 200, `"txHash":"0x`+strings.Repeat("c", 64)+`"`)
+	sql("UPDATE wallet_bindings SET wallet_address=$1 WHERE wallet_address='0x'||repeat('5',40)", adminAddress)
+
 	results := make(chan *httptest.ResponseRecorder, 2)
 	for range 2 {
 		go func() { results <- request("18", resume) }()
@@ -300,7 +313,7 @@ func testMergePull(t *testing.T, h Handler, projectID, token string) {
 	check(a, 202, `"needsReview":true`)
 	check(b, 409, "DECISION_NOT_READY")
 	check(request("18", resume), 409, "DECISION_NOT_READY")
-	check(reserve(admin.Token, "18", query, ""), 404, "DECISION_NOT_FOUND")
+	check(reserve(other.Token, "18", query, ""), 404, "DECISION_NOT_FOUND")
 	check(reserve(token, "18", "", ""), 200, `"merged":false`)
 	var status string
 	err = h.Pool.QueryRow(t.Context(), "SELECT status FROM reward_decisions WHERE decision_id=$1", decision.DecisionID).Scan(&status)

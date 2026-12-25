@@ -19,6 +19,19 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// A zero address means the current session cannot sign for this project.
+func (h Handler) reservationSigner(ctx context.Context, token common.Address) (common.Address, error) {
+	user, _ := identityhttp.AuthenticatedUserFromContext(ctx)
+	if user.ActiveWalletBinding == nil {
+		return common.Address{}, nil
+	}
+	owner, err := contribution.ShareOwner(ctx, h.Chain.RPC, token)
+	if err != nil || owner != common.HexToAddress(user.ActiveWalletBinding.WalletAddress) {
+		return common.Address{}, err
+	}
+	return owner, nil
+}
+
 func (h Handler) Reservation(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
@@ -56,16 +69,15 @@ func (h Handler) Reservation(w http.ResponseWriter, r *http.Request) {
 	}
 	var p projectRecord
 	var id uuid.UUID
-	var head, reason, amount, recipient, hash, status, reviewer, login string
+	var head, reason, amount, recipient, hash, status string
 	var author int64
 	err = h.Pool.QueryRow(ctx, `SELECT p.owner_id::text,p.gitea_owner,p.name,p.gitea_repository_id,c.contract_address,
             d.decision_id,d.head_sha,d.reason,d.amount::text,coalesce(d.recipient,''),coalesce(d.reserve_tx_hash,''),
-            d.status,d.recipient_id,d.reviewer_id::text,u.gitea_login
+            d.status,d.recipient_id
         FROM reward_decisions d JOIN projects p USING(project_id) JOIN project_contracts c USING(project_id)
-        JOIN users u ON u.user_id=d.reviewer_id
         WHERE d.project_id=$1 AND d.pr_number=$2 AND d.status<>'cancelled'
-          AND (($4::uuid IS NULL AND d.reviewer_id=$3) OR d.decision_id=$4)`, project, n, u.ID, requested).Scan(
-		&p.OwnerID, &p.Owner, &p.Name, &p.Repository, &p.Address, &id, &head, &reason, &amount, &recipient, &hash, &status, &author, &reviewer, &login)
+          AND d.reviewer_id=$3 AND ($4::uuid IS NULL OR d.decision_id=$4)`, project, n, u.ID, requested).Scan(
+		&p.OwnerID, &p.Owner, &p.Name, &p.Repository, &p.Address, &id, &head, &reason, &amount, &recipient, &hash, &status, &author)
 	if errors.Is(err, pgx.ErrNoRows) {
 		fail(w, 404, "DECISION_NOT_FOUND")
 		return
@@ -79,27 +91,22 @@ func (h Handler) Reservation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token := common.HexToAddress(*p.Address)
-	original := reviewer == u.ID
 	var owner common.Address
 	canSign := false
-	if status == "reserving" && amount != "0" && u.ActiveWalletBinding != nil {
-		owner, err = contribution.ShareOwner(ctx, h.Chain.RPC, token)
+	if status == "reserving" && amount != "0" && u.ID == p.OwnerID {
+		owner, err = h.reservationSigner(ctx, token)
 		if err != nil {
 			fail(w, 502, "CHAIN_UNAVAILABLE")
 			return
 		}
-		canSign = common.HexToAddress(u.ActiveWalletBinding.WalletAddress) == owner
-	}
-	if !original && !canSign {
-		fail(w, 404, "DECISION_NOT_FOUND")
-		return
+		canSign = owner != (common.Address{})
 	}
 	if !write {
 		merged := false
 		if status == "merging" {
 			var pr gitea.PullRequest
 			path := gitea.RepositoryAPIPath(p.Owner, p.Name) + "/pulls/" + strconv.FormatInt(n, 10)
-			if h.Git.DoRequest(ctx, http.MethodGet, path, login, nil, &pr) != nil {
+			if h.Git.DoRequest(ctx, http.MethodGet, path, u.GiteaLogin, nil, &pr) != nil {
 				fail(w, 502, "GITEA_UNAVAILABLE")
 				return
 			}
@@ -109,8 +116,8 @@ func (h Handler) Reservation(w http.ResponseWriter, r *http.Request) {
 			"status": status, "recipient": recipient, "token": token, "canSign": canSign, "txHash": hash, "merged": merged})
 		return
 	}
-	if !canSign || reviewer != p.OwnerID {
-		fail(w, 403, "ADMIN_REQUIRED")
+	if !canSign {
+		fail(w, 403, "REWARD_NOT_AUTHORIZED")
 		return
 	}
 	units, _ := new(big.Int).SetString(amount, 10)
@@ -125,7 +132,7 @@ func (h Handler) Reservation(w http.ResponseWriter, r *http.Request) {
 			fail(w, 409, "LOCK_ALREADY_RECORDED")
 			return
 		}
-		check, err := h.inspectMerge(ctx, p, n, head, login)
+		check, err := h.inspectMerge(ctx, p, n, head, u.GiteaLogin)
 		if err != nil {
 			fail(w, 502, "GITEA_UNAVAILABLE")
 			return

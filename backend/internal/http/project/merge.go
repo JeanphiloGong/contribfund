@@ -90,6 +90,19 @@ func (h Handler) MergePull(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, "MERGE_BLOCKED")
 		return
 	}
+	if amount.Sign() > 0 {
+		readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		signer, err := h.reservationSigner(readCtx, common.HexToAddress(*p.Address))
+		cancel()
+		if err != nil {
+			fail(w, 502, "CHAIN_UNAVAILABLE")
+			return
+		}
+		if signer == (common.Address{}) {
+			fail(w, 403, "REWARD_NOT_AUTHORIZED")
+			return
+		}
+	}
 	tx, err := h.Pool.Begin(ctx)
 	if err != nil {
 		internal(w, err)
