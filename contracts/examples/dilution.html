@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="zh-Hans">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>持仓与稀释 · CF-Lab</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; background: #f4f6f5; color: #142f31; font: 15px/1.6 system-ui,sans-serif }
+  main { max-width: 880px; margin: auto; padding: 32px 16px }
+  header,.row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px }
+  header { border-bottom: 1px solid #cbd8d6; padding-bottom: 12px }
+  h1,h2,p { margin: 0 }
+  h1 { font-size: 26px }
+  h2 { font-size: 18px }
+  p,small,th { color: #506968; font-size: 14px }
+  section { background: white; margin-top: 20px; padding: 22px; border-radius: 14px; border: 1px solid #dae3df }
+  select,button { background: white; color: inherit; font: inherit; border: 1px solid #c3d1cd; border-radius: 8px; padding: 6px 12px }
+  button { cursor: pointer; font-size: 14px }
+  button:hover { background: #edf6f1 }
+  button:focus-visible,input:focus-visible,select:focus-visible { outline: 3px solid #16967a }
+  table { width: 100%; border-collapse: collapse; margin: 14px 0; font-variant-numeric: tabular-nums }
+  td,th { text-align: right; padding: 8px 0; border-bottom: 1px solid #edf0ef }
+  td:first-child,th:first-child { text-align: left; padding-left: 8px }
+  td:last-child,th:last-child { padding-right: 8px }
+  tr.selected { background: #e1f6eb; color: #005e4d; font-weight: 650 }
+  .metrics { display: grid; gap: 12px; grid-template-columns: repeat(3,1fr); margin: 18px 0 }
+  strong { display: block; color: #036d55; font-size: clamp(18px,3vw,27px); font-variant-numeric: tabular-nums }
+  label { display: block }
+  input { width: 100%; accent-color: #03725d; margin: 6px 0 12px }
+  .options { justify-content: flex-start; margin-bottom: 14px }
+  @media(max-width:540px) {
+    main { padding: 16px 10px }
+    section { padding: 14px }
+    table,th { font-size: 13px }
+    .metrics { grid-template-columns: 1fr 1fr }
+    .options { gap: 5px }
+  }
+</style>
+<main>
+  <header><b>ContribFund　/　CF-Lab</b><small>C.12　·　Anvil 44005 离线样例</small></header>
+  <section>
+    <div class="row">
+      <h1>持仓与稀释</h1>
+      <label>查看持有人
+        <select id="holder">
+          <option value="alice">Alice</option>
+          <option value="bob">Bob</option>
+          <option value="founder">创始人</option>
+        </select>
+      </label>
+    </div>
+    <table>
+      <thead><tr><th>事件</th><th>区块</th><th>持股</th><th>在外股份</th><th>持股比例</th></tr></thead>
+      <tbody id="history"></tbody>
+    </table>
+    <p>每行使用同一已完成区块的持仓和在外股份。开轮只预留额度，认购到账才增发。转让只改变持有人。</p>
+  </section>
+  <section>
+    <div class="row"><h2>如果继续增发</h2><small>基于第 12 块 · Bob 认购后，转让前</small></div>
+    <div class="metrics" aria-live="polite">
+      <div><small>当时持股比例</small><strong id="current"></strong></div>
+      <div><small>模拟持股比例</small><strong id="projected"></strong></div>
+      <div><small>按授权上限计算</small><strong id="atCap"></strong></div>
+    </div>
+    <div id="inputs"></div>
+    <div class="row options">
+      <button id="reset">不增发</button>
+      <button id="allRewards">发完激励池</button>
+      <button id="full">发至上限</button>
+    </div>
+    <p id="formula" aria-live="polite"></p>
+    <p>假设新增股份全部发给其他人，未分配额度须先表决调拨再发行。模拟值不用于当前投票和分红。</p>
+  </section>
+</main>
+<script>
+  // Whole shares from a local jean/lab replay. Each row uses eligibleAt and outstandingAt at one block.
+  const snapshots = [
+    { block: 1, event: "部署前", founder: 0n, alice: 0n, bob: 0n, outstanding: 0n },
+    { block: 2, event: "创始发行", founder: 300n, alice: 0n, bob: 0n, outstanding: 300n },
+    { block: 5, event: "Alice 获奖", founder: 300n, alice: 50n, bob: 0n, outstanding: 350n },
+    { block: 9, event: "融资开轮", founder: 300n, alice: 50n, bob: 0n, outstanding: 350n },
+    { block: 12, event: "Bob 认购", founder: 300n, alice: 50n, bob: 50n, outstanding: 400n,
+      rewards: 350n, funding: 150n, unallocated: 100n, cap: 1000n },
+    { block: 13, event: "Alice 转给 Bob", founder: 300n, alice: 40n, bob: 60n, outstanding: 400n },
+  ];
+  const base = snapshots.find(row => row.block === 12);
+  const byId = id => document.getElementById(id);
+  const holder = byId("holder");
+
+  function percent(balance, denominator) {
+    if (denominator === 0n) return "暂无比例";
+    const scaled = balance * 1_000_000n / denominator;
+    return (scaled / 10_000n) + "." + String(scaled % 10_000n).padStart(4, "0") + "%";
+  }
+
+  const pools = [
+    ["rewards", "新增贡献奖励"],
+    ["funding", "新增融资发行"],
+    ["unallocated", "从未分配额度调拨后发行"],
+  ];
+  for (const [key, label] of pools) {
+    byId("inputs").insertAdjacentHTML("beforeend",
+      `<div class="row"><label for="${key}">${label}</label><output id="${key}Amount" for="${key}"></output></div>
+       <input type="range" id="${key}" min="0" max="${base[key]}" value="0">`);
+  }
+
+  function simulate() {
+    const balance = base[holder.value];
+    let total = base.outstanding;
+    for (const [key] of pools) {
+      const issued = BigInt(byId(key).value);
+      byId(key + "Amount").textContent = issued + " / " + base[key] + " 股";
+      total += issued;
+    }
+    byId("current").textContent = percent(balance, base.outstanding);
+    byId("projected").textContent = percent(balance, total);
+    byId("atCap").textContent = percent(balance, base.cap);
+    const drop = percent(balance * (total - base.outstanding), total * base.outstanding);
+    byId("formula").textContent = `模拟持仓 ${balance} / ${total} 股，${total === base.outstanding ? "持股比例不变" : "持股比例下降 " + drop.slice(0, -1) + " 个百分点"}。`;
+  }
+
+  function render() {
+    const history = byId("history");
+    history.replaceChildren();
+    for (const row of snapshots) {
+      const tr = history.insertRow();
+      if (row === base) tr.className = "selected";
+      const balance = row[holder.value];
+      for (const value of [row.event, row.block, balance, row.outstanding, percent(balance, row.outstanding)]) {
+        tr.insertCell().textContent = value;
+      }
+    }
+    simulate();
+  }
+
+  holder.onchange = render;
+  byId("inputs").oninput = simulate;
+  for (const preset of ["reset", "allRewards", "full"]) {
+    byId(preset).onclick = () => {
+      for (const [key] of pools) {
+        byId(key).value = preset === "full" || (preset === "allRewards" && key === "rewards") ? base[key] : 0;
+      }
+      simulate();
+    };
+  }
+  render();
+</script>
+</html>
