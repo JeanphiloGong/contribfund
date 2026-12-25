@@ -8,8 +8,6 @@ import {IContributionReward} from "../src/sdk/IContributionReward.sol";
 
 contract LockTest is LifecycleTest {
     function testLock() public {
-        s.configure(Corporate.Plan(1000e6, address(this), 300e6, 400e6, 200e6, 100e6));
-        s.issueFounders();
         IContributionReward rewards = s;
 
         vm.expectEmit(address(s));
@@ -51,8 +49,6 @@ contract LockTest is LifecycleTest {
     }
 
     function testOnlyOwnerCanReserveAndCancel() public {
-        s.configure(Corporate.Plan(1000e6, address(this), 300e6, 400e6, 200e6, 100e6));
-        s.issueFounders();
         bytes memory unauthorized =
             abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, bob);
         vm.prank(bob);
@@ -66,10 +62,6 @@ contract LockTest is LifecycleTest {
     }
 
     function testInvalidReservationsLeavePoolAvailable() public {
-        s.configure(Corporate.Plan(1000e6, address(this), 300e6, 400e6, 200e6, 100e6));
-        vm.expectRevert(Corporate.InvalidInput.selector);
-        s.reserveReward("a", alice, 1);
-        s.issueFounders();
         vm.expectRevert(ContribRewardShare.InvalidReward.selector);
         s.reserveReward(0, alice, 1);
         vm.expectRevert(ContribRewardShare.InvalidReward.selector);

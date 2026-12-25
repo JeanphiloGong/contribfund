@@ -1,64 +1,33 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.24;
-
-import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
-import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {LifecycleTest} from "./Lifecycle.t.sol";
 import {Corporate} from "../src/templates/corporate/Corporate.sol";
 
 contract FoundersTest is LifecycleTest {
-    function testFounders() public {
-        vm.expectRevert(Corporate.InvalidInput.selector);
-        s.issueFounders();
-
-        s.configure(Corporate.Plan(1000e6, alice, 300e6, 400e6, 200e6, 100e6));
-        vm.prank(alice);
-        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, alice));
-        s.issueFounders();
-        assertFalse(s.initialized());
-        assertEq(s.remainingFounder(), 300e6);
-        assertEq(s.totalSupply(), 0);
-
-        vm.expectEmit(true, true, false, true, address(s));
-        emit IERC20.Transfer(address(0), alice, 300e6);
-        s.issueFounders();
-        assertTrue(s.initialized());
-        assertEq(s.remainingFounder(), 0);
-        assertEq(s.remainingRewards(), 400e6);
-        assertEq(s.remainingFunding(), 200e6);
-        assertEq(s.unallocated(), 100e6);
-        assertEq(u.balanceOf(address(t)), 0);
-
-        vm.expectRevert(Corporate.InvalidInput.selector);
-        s.issueFounders();
-        assertEq(s.balanceOf(alice), 300e6);
-        assertEq(s.totalSupply(), 300e6);
-        assertEq(s.cumulativeIssued(), 300e6);
-    }
-
     function testDefaultPlanKeepsFounderAfterHandover() public {
-        s.configure(
-            Corporate.Plan(10_000_000e6, alice, 3_000_000e6, 1_000_000e6, 1_000_000e6, 5_000_000e6)
+        Corporate p = new Corporate(
+            "jean/Ichigo",
+            "Ichigo@jean",
+            address(u),
+            address(this),
+            Corporate.Plan(10_000_000e6, 3_000_000e6, 1_000_000e6, 1_000_000e6, 5_000_000e6),
+            ""
         );
-        s.transferOwnership(bob);
-        vm.prank(bob);
-        s.acceptOwnership();
-
-        vm.expectRevert(
-            abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, address(this))
-        );
-        s.issueFounders();
-        vm.prank(bob);
-        s.issueFounders();
-
-        assertEq(s.balanceOf(alice), 3_000_000e6);
-        assertEq(s.balanceOf(bob), 0);
-        assertEq(s.totalSupply(), 3_000_000e6);
-        assertEq(s.cumulativeIssued(), 3_000_000e6);
-        assertEq(s.remainingFounder(), 0);
+        p.transferOwnership(alice);
+        vm.prank(alice);
+        p.acceptOwnership();
+        assertEq(p.founder(), address(this));
+        assertEq(p.totalSupply(), 3_000_000e6);
+        assertEq(p.balanceOf(address(this)), p.totalSupply());
+        assertEq(p.balanceOf(alice), 0);
         assertEq(
-            s.cumulativeIssued() + s.remainingRewards() + s.remainingFunding() + s.unallocated(),
-            s.maxSupply()
+            p.cumulativeIssued() + p.remainingRewards() + p.remainingFunding() + p.unallocated(),
+            p.maxSupply()
+        );
+        vm.roll(block.number + 1);
+        assertEq(
+            p.eligibleAt(address(this), uint48(block.number - 1)),
+            p.outstandingAt(uint48(block.number - 1))
         );
     }
 }

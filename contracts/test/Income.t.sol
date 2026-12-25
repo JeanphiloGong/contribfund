@@ -28,7 +28,7 @@ contract IncomeTest is LifecycleTest {
         assertEq(u.balanceOf(alice), 0);
         assertEq(u.balanceOf(bob), 0);
         assertEq(t.available(), 100e6);
-        assertEq(s.totalSupply(), 0);
+        assertEq(s.totalSupply(), 300e6);
     }
 
     function testRequiresPayerApproval() public {

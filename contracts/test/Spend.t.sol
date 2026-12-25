@@ -35,7 +35,7 @@ contract SpendTest is LifecycleTest {
         assertTrue(t.paid("server"));
         assertEq(t.available(), 70e6);
         assertEq(u.balanceOf(alice), 30e6);
-        assertEq(s.totalSupply(), 0);
+        assertEq(s.totalSupply(), 300e6);
         vm.expectRevert();
         p.execute(id);
         uint256 duplicate = p.propose("server", bob, 1, "duplicate");
@@ -43,6 +43,39 @@ contract SpendTest is LifecycleTest {
         vm.expectRevert();
         p.execute(duplicate);
         assertEq(t.available(), 70e6);
+    }
+
+    function testQuotaVoteDoesNotAuthorizePayment() public {
+        SingleOwner policy = SingleOwner(address(t.spendingPolicy()));
+        policy.transferOwnership(alice);
+        vm.prank(alice);
+        policy.acceptOwnership();
+        u.mint(address(t), 100e6);
+        vm.prank(alice);
+        uint256 invoice = policy.propose("server", bob, 30e6, "cloud");
+
+        vm.roll(block.number + 1);
+        uint256 change =
+            s.proposeChange(Corporate.Pool.Unallocated, Corporate.Pool.Rewards, 60e6, "PRs");
+        assertEq(change, invoice);
+        s.voteChange(change, true);
+        vm.warp(block.timestamp + 2 days);
+        s.executeChange(change);
+
+        assertEq(s.remainingRewards(), 460e6);
+        assertEq(s.unallocated(), 40e6);
+        assertEq(t.available(), 100e6);
+        vm.expectRevert();
+        policy.execute(invoice);
+        vm.expectRevert();
+        policy.approve(invoice);
+
+        vm.prank(alice);
+        policy.approve(invoice);
+        policy.execute(invoice);
+        assertEq(t.available(), 70e6);
+        assertEq(s.totalSupply(), 300e6);
+        assertEq(s.availableQuota(Corporate.Pool.Funding), 200e6);
     }
 
     function testRetryAfterFunding() public {
@@ -78,7 +111,15 @@ contract SpendTest is LifecycleTest {
     }
 
     function testPolicyCannotSpendFromAnotherTreasury() public {
-        Corporate other = new Corporate("jean/B", "BBB", address(u), alice);
+        vm.prank(alice);
+        Corporate other = new Corporate(
+            "jean/B",
+            "B@jean",
+            address(u),
+            alice,
+            Corporate.Plan(1000e6, 300e6, 400e6, 200e6, 100e6),
+            ""
+        );
         CorporateTreasury otherT = other.treasury();
         SingleOwner otherPolicy = SingleOwner(address(otherT.spendingPolicy()));
         assertEq(otherPolicy.owner(), alice);

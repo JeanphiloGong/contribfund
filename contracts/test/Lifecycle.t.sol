@@ -27,13 +27,20 @@ contract LifecycleTest is Test {
 
     function setUp() public {
         u = new Asset();
-        s = new Corporate("jean/CF-Lab", "CFLAB", address(u), address(this));
+        s = new Corporate(
+            "jean/CF-Lab",
+            "CF-Lab@jean",
+            address(u),
+            address(this),
+            Corporate.Plan(1000e6, 300e6, 400e6, 200e6, 100e6),
+            ""
+        );
         t = s.treasury();
     }
 
-    function testEmptyProject() public {
+    function testAtomicCreation() public {
         assertEq(s.name(), "jean/CF-Lab");
-        assertEq(s.symbol(), "CFLAB");
+        assertEq(s.symbol(), "CF-Lab@jean");
         assertEq(s.decimals(), 6);
         assertEq(s.owner(), address(this));
         assertEq(t.owner(), address(this));
@@ -41,11 +48,11 @@ contract LifecycleTest is Test {
         assertEq(address(s.settlementToken()), address(u));
         assertEq(address(t.asset()), address(u));
         assertEq(address(t.share()), address(s));
-        assertEq(s.totalSupply(), 0);
+        assertEq(s.totalSupply(), 300e6);
         assertEq(s.balanceOf(address(t)), 0);
         assertEq(u.balanceOf(address(t)), 0);
         vm.expectRevert(Corporate.InvalidInput.selector);
-        new Corporate("bad", "BAD", address(0), alice);
+        new Corporate("bad", "BAD", address(0), alice, Corporate.Plan(10, 1, 9, 0, 0), "");
     }
 
     function testRejectDirectDeposits() public {

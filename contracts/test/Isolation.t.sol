@@ -8,7 +8,10 @@ import {CorporateTreasury} from "../src/templates/corporate/CorporateTreasury.so
 
 contract IsolationTest is LifecycleTest {
     function testIsolation() public {
-        Corporate other = new Corporate("jean/B", "BBB", address(u), alice);
+        vm.prank(alice);
+        Corporate other = new Corporate(
+            "jean/B", "B@jean", address(u), alice, Corporate.Plan(10, 1, 9, 0, 0), ""
+        );
         CorporateTreasury otherT = other.treasury();
         assertNotEq(address(otherT), address(t));
         assertEq(address(otherT.share()), address(other));
@@ -17,8 +20,8 @@ contract IsolationTest is LifecycleTest {
         u.mint(address(otherT), 8 * UNIT);
         assertEq(u.balanceOf(address(otherT)), 8 * UNIT);
         assertEq(u.balanceOf(address(t)), 0);
-        assertEq(s.totalSupply(), 0);
-        assertEq(other.totalSupply(), 0);
+        assertEq(s.totalSupply(), 300e6);
+        assertEq(other.totalSupply(), 1);
 
         vm.prank(alice);
         otherT.transferOwnership(bob);

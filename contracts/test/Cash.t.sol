@@ -11,7 +11,7 @@ contract CashTest is LifecycleTest {
         u.mint(address(t), 8e6);
         assertEq(t.committed(), 0);
         assertEq(t.available(), 8e6);
-        assertEq(s.totalSupply(), 0);
+        assertEq(s.totalSupply(), 300e6);
     }
 
     function testAvailableExcludesCommittedCash() public {

@@ -11,8 +11,6 @@ contract RewardTest is LifecycleTest {
     function testAward() public {
         bytes32 decision = "decision-17";
         bytes32 key = keccak256("repo7-merge17");
-        s.configure(Corporate.Plan(1000e6, address(this), 300e6, 400e6, 200e6, 100e6));
-        s.issueFounders();
         IContributionReward rewards = s;
         rewards.reserveReward(decision, alice, 50e6);
 
@@ -58,8 +56,6 @@ contract RewardTest is LifecycleTest {
     }
 
     function testUnknownOrCancelledDecisionCannotIssue() public {
-        s.configure(Corporate.Plan(1000e6, address(this), 300e6, 400e6, 200e6, 100e6));
-        s.issueFounders();
         vm.expectRevert(ContribRewardShare.InvalidReward.selector);
         s.releaseReward("unknown", "merge");
         s.reserveReward("a", alice, 50e6);

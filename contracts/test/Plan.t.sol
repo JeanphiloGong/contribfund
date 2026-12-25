@@ -1,41 +1,35 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.24;
-
 import {LifecycleTest} from "./Lifecycle.t.sol";
 import {Corporate} from "../src/templates/corporate/Corporate.sol";
 
 contract PlanTest is LifecycleTest {
-    function testAllocationMustMatchCap() public {
-        Corporate.Plan memory p = Corporate.Plan(1000e6, alice, 300e6, 400e6, 200e6, 100e6);
-        s.validatePlan(p);
-        p.unallocated--;
+    function testInvalidPlansRollback() public {
         vm.expectRevert(Corporate.InvalidInput.selector);
-        s.validatePlan(p);
-        p.unallocated += 2;
+        new Corporate("a", "a", address(u), address(this), Corporate.Plan(10, 1, 8, 0, 0), "");
         vm.expectRevert(Corporate.InvalidInput.selector);
-        s.validatePlan(p);
+        new Corporate("a", "a", address(u), address(this), Corporate.Plan(10, 1, 10, 0, 0), "");
+        vm.expectRevert(Corporate.InvalidInput.selector);
+        new Corporate("a", "a", address(u), address(this), Corporate.Plan(10, 0, 10, 0, 0), "");
+        vm.expectRevert(Corporate.InvalidInput.selector);
+        new Corporate("a", "a", address(u), address(this), Corporate.Plan(10, 10, 0, 0, 0), "");
+        uint256 cap = uint256(type(uint208).max) + 1;
+        vm.expectRevert(Corporate.InvalidInput.selector);
+        new Corporate(
+            "a", "a", address(u), address(this), Corporate.Plan(cap, cap - 1, 1, 0, 0), ""
+        );
     }
 
-    function testOnlyFounderAndIncentiveRequirePositiveAmounts() public {
-        s.validatePlan(Corporate.Plan(1000e6, alice, 300e6, 700e6, 0, 0));
-        vm.expectRevert(Corporate.InvalidInput.selector);
-        s.validatePlan(Corporate.Plan(1000e6, alice, 0, 1000e6, 0, 0));
-        vm.expectRevert(Corporate.InvalidInput.selector);
-        s.validatePlan(Corporate.Plan(1000e6, alice, 1000e6, 0, 0, 0));
+    function testRequiresFounderSignatureForSponsoredDeployment() public {
+        vm.expectRevert();
+        new Corporate("a", "a", address(u), alice, Corporate.Plan(10, 1, 9, 0, 0), "");
     }
 
-    function testInvalidFounder() public {
-        address[3] memory invalid = [address(0), address(s), address(t)];
-        for (uint256 i; i < invalid.length; ++i) {
-            vm.expectRevert(Corporate.InvalidInput.selector);
-            s.validatePlan(Corporate.Plan(1000e6, invalid[i], 300e6, 700e6, 0, 0));
-        }
-    }
-
-    function testCapFitsHistoricalBalances() public {
-        uint256 limit = type(uint208).max;
-        s.validatePlan(Corporate.Plan(limit, alice, limit - 1, 1, 0, 0));
-        vm.expectRevert(Corporate.InvalidInput.selector);
-        s.validatePlan(Corporate.Plan(limit + 1, alice, limit, 1, 0, 0));
+    function testOptionalPoolsAndCapLimit() public {
+        uint256 cap = type(uint208).max;
+        Corporate p = new Corporate(
+            "a", "a", address(u), address(this), Corporate.Plan(cap, cap - 1, 1, 0, 0), ""
+        );
+        assertEq(p.balanceOf(address(this)), cap - 1);
     }
 }

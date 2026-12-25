@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.24;
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {Checkpoints} from "@openzeppelin/contracts/utils/structs/Checkpoints.sol";
+import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
+import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
+import {MessageHashUtils} from "@openzeppelin/contracts/utils/cryptography/MessageHashUtils.sol";
 import {ContribShare} from "../../sdk/ContribShare.sol";
 import {ContribRewardShare} from "../../sdk/ContribRewardShare.sol";
 import {CorporateTreasury} from "./CorporateTreasury.sol";
@@ -9,68 +13,74 @@ contract Corporate is ContribRewardShare {
     error InvalidInput();
     CorporateTreasury public immutable treasury;
     IERC20 public immutable settlementToken;
-
-    constructor(string memory name_, string memory symbol_, address asset, address admin)
-        ContribShare(name_, symbol_, 6, admin)
-    {
-        if (asset.code.length == 0) revert InvalidInput();
-        settlementToken = IERC20(asset);
-        treasury = new CorporateTreasury(settlementToken, admin);
-    }
+    address public immutable founder;
+    uint256 public immutable maxSupply;
+    uint256 public cumulativeIssued;
+    uint256 public remainingRewards;
+    uint256 public remainingFunding;
+    uint256 public unallocated;
 
     struct Plan {
         uint256 cap;
-        address founder;
         uint256 initial;
         uint256 incentive;
         uint256 funding;
         uint256 unallocated;
     }
 
-    uint256 public maxSupply;
-    uint256 public cumulativeIssued;
-    address public founder;
-    bool public initialized;
-    uint256 public remainingFounder;
-    uint256 public remainingRewards;
-    uint256 public remainingFunding;
-    uint256 public unallocated;
-
     event Configured(address indexed founder, uint256 cap);
 
-    function validatePlan(Plan calldata p) public view {
-        if (p.founder == address(0) || p.founder == address(this) || p.founder == address(treasury))
-        {
-            revert InvalidInput();
-        }
+    constructor(
+        string memory name_,
+        string memory symbol_,
+        address asset,
+        address admin,
+        Plan memory p,
+        bytes memory signature
+    ) ContribShare(name_, symbol_, 6, admin) {
         if (
-            p.cap > type(uint208).max || p.initial == 0 || p.incentive == 0
-                || p.initial + p.incentive + p.funding + p.unallocated != p.cap
-        ) {
-            revert InvalidInput();
+            asset.code.length == 0 || p.cap > type(uint208).max || p.initial == 0
+                || p.incentive == 0 || p.initial + p.incentive + p.funding + p.unallocated != p.cap
+        ) revert InvalidInput();
+
+        if (msg.sender != admin) {
+            bytes32 domain = keccak256(
+                abi.encode(
+                    keccak256(
+                        "EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"
+                    ),
+                    keccak256("ContribFund"),
+                    keccak256("1"),
+                    block.chainid,
+                    msg.sender
+                )
+            );
+            bytes32 planHash = keccak256(
+                abi.encode(
+                    keccak256(
+                        "Plan(string name,string symbol,address asset,address founder,uint256 cap,uint256 initial,uint256 incentive,uint256 funding,uint256 unallocated)"
+                    ),
+                    keccak256(bytes(name_)),
+                    keccak256(bytes(symbol_)),
+                    asset,
+                    admin,
+                    p
+                )
+            );
+            if (
+                ECDSA.recover(MessageHashUtils.toTypedDataHash(domain, planHash), signature)
+                    != admin
+            ) revert InvalidInput();
         }
-    }
-
-    function configure(Plan calldata p) external onlyOwner {
-        if (maxSupply != 0) revert InvalidInput();
-        validatePlan(p);
-
+        settlementToken = IERC20(asset);
+        treasury = new CorporateTreasury(settlementToken, admin);
+        founder = admin;
         maxSupply = p.cap;
-        founder = p.founder;
-        remainingFounder = p.initial;
         remainingRewards = p.incentive;
         remainingFunding = p.funding;
         unallocated = p.unallocated;
-        emit Configured(p.founder, p.cap);
-    }
-
-    function issueFounders() external onlyOwner {
-        uint256 amount = remainingFounder;
-        if (initialized || amount == 0) revert InvalidInput();
-
-        remainingFounder = 0;
-        initialized = true;
-        _issue(founder, amount);
+        emit Configured(admin, p.cap);
+        _issue(admin, p.initial);
     }
 
     function _issue(address to, uint256 amount) private {
@@ -79,20 +89,124 @@ contract Corporate is ContribRewardShare {
         _mint(to, amount);
     }
 
-    function _update(address from, address to, uint256 amount) internal override {
-        if (to == address(this) || (to == address(treasury) && msg.sender != address(treasury))) {
-            revert InvalidInput();
-        }
-        super._update(from, to, amount);
-    }
-
     function _rewardCapacity(address recipient) internal view override returns (uint256) {
-        if (!initialized || recipient == address(treasury)) revert InvalidInput();
+        if (recipient == address(treasury)) revert InvalidInput();
         return remainingRewards;
     }
 
     function _deliverReward(address recipient, uint256 amount) internal override {
         remainingRewards -= amount;
         _issue(recipient, amount);
+    }
+
+    using Checkpoints for Checkpoints.Trace208;
+    mapping(address => Checkpoints.Trace208) private positions;
+    Checkpoints.Trace208 private circulation;
+
+    function outstanding() public view returns (uint256) {
+        return totalSupply() - balanceOf(address(treasury));
+    }
+
+    function _update(address from, address to, uint256 amount) internal override {
+        if (to == address(this) || (to == address(treasury) && msg.sender != address(treasury))) {
+            revert InvalidInput();
+        }
+        super._update(from, to, amount);
+        uint48 height = SafeCast.toUint48(block.number);
+        if (from != address(0)) positions[from].push(height, SafeCast.toUint208(balanceOf(from)));
+        if (to != address(0)) positions[to].push(height, SafeCast.toUint208(balanceOf(to)));
+        circulation.push(height, SafeCast.toUint208(outstanding()));
+    }
+
+    function eligibleAt(address who, uint48 height) public view returns (uint256) {
+        if (height >= block.number) revert InvalidInput();
+        if (who == address(treasury)) return 0;
+        return positions[who].upperLookup(height);
+    }
+
+    function outstandingAt(uint48 height) public view returns (uint256) {
+        if (height >= block.number) revert InvalidInput();
+        return circulation.upperLookup(height);
+    }
+
+    enum Pool {
+        Unallocated,
+        Rewards,
+        Funding
+    }
+
+    struct Change {
+        Pool source;
+        Pool target;
+        uint256 amount;
+        uint48 height;
+        uint256 closes;
+        uint256 yes;
+        bool executed;
+    }
+
+    uint256 public changeCount;
+    mapping(uint256 => Change) public changes;
+    mapping(uint256 => mapping(address => bool)) public voted;
+    event Proposed(
+        uint256 indexed id,
+        Pool source,
+        Pool target,
+        uint256 amount,
+        string purpose,
+        uint48 height,
+        uint256 closes
+    );
+    event Voted(uint256 indexed id, address indexed voter, bool support, uint256 weight);
+    event Reallocated(uint256 indexed id, Pool source, Pool target, uint256 amount);
+
+    function availableQuota(Pool source) public view returns (uint256) {
+        if (source == Pool.Rewards) return remainingRewards - lockedRewards;
+        if (source == Pool.Funding) return remainingFunding;
+        return unallocated;
+    }
+
+    function proposeChange(Pool source, Pool target, uint256 amount, string calldata purpose)
+        external
+        onlyOwner
+        returns (uint256 id)
+    {
+        uint48 height = SafeCast.toUint48(block.number - 1);
+        if (
+            source == target || amount == 0 || amount > availableQuota(source)
+                || bytes(purpose).length == 0 || outstandingAt(height) == 0
+        ) revert InvalidInput();
+        id = ++changeCount;
+        uint256 voteEnd = block.timestamp + 1 days;
+        changes[id] = Change(source, target, amount, height, voteEnd, 0, false);
+        emit Proposed(id, source, target, amount, purpose, height, voteEnd);
+    }
+
+    function voteChange(uint256 id, bool support) external {
+        Change storage p = changes[id];
+        if (block.timestamp >= p.closes || voted[id][msg.sender]) revert InvalidInput();
+        uint256 weight = eligibleAt(msg.sender, p.height);
+        if (weight == 0) revert InvalidInput();
+        voted[id][msg.sender] = true;
+        if (support) p.yes += weight;
+        emit Voted(id, msg.sender, support, weight);
+    }
+
+    function executeChange(uint256 id) external {
+        Change storage p = changes[id];
+        // Compare products so fractional voting thresholds never round down.
+        if (
+            p.closes == 0 || p.executed || block.timestamp < p.closes + 1 days
+                || p.yes * 3 < outstandingAt(p.height) * 2
+        ) revert InvalidInput();
+        if (p.amount > availableQuota(p.source)) revert InsufficientAllocation();
+        p.executed = true;
+        if (p.source == Pool.Rewards) remainingRewards -= p.amount;
+        else if (p.source == Pool.Funding) remainingFunding -= p.amount;
+        else unallocated -= p.amount;
+        if (p.target == Pool.Rewards) remainingRewards += p.amount;
+        else if (p.target == Pool.Funding) remainingFunding += p.amount;
+        else unallocated += p.amount;
+        emit Reallocated(id, p.source, p.target, p.amount);
     }
 }
