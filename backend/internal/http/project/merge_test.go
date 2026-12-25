@@ -16,6 +16,7 @@ import (
 	"github.com/JeanphiloGong/contribfund/internal/integration/gitea"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 )
 
 func testMergePull(t *testing.T, h Handler, projectID, token string) {
@@ -25,7 +26,7 @@ func testMergePull(t *testing.T, h Handler, projectID, token string) {
 	var writes atomic.Int32
 	var ci atomic.Value
 	ci.Store("pending")
-	var approved, allowed, conflict, draft atomic.Bool
+	var approved, allowed, conflict, draft, merged atomic.Bool
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Sudo") != "jean" {
 			t.Error("wrong Gitea actor")
@@ -52,7 +53,7 @@ func testMergePull(t *testing.T, h Handler, projectID, token string) {
 		case path == "":
 			fmt.Fprint(w, `{"id":42,"default_branch":"trunk"}`)
 		case path == "/pulls/17" || path == "/pulls/18":
-			fmt.Fprintf(w, `{"number":%s,"state":"open","mergeable":%t,"draft":%t,"user":{"id":18},"head":{"sha":"%s"},"base":{"ref":"trunk","repo":{"id":42}}}`, strings.TrimPrefix(path, "/pulls/"), !conflict.Load(), draft.Load(), head)
+			fmt.Fprintf(w, `{"number":%s,"merged":%t,"state":"open","mergeable":%t,"draft":%t,"user":{"id":18},"head":{"sha":"%s"},"base":{"ref":"trunk","repo":{"id":42}}}`, strings.TrimPrefix(path, "/pulls/"), merged.Load(), !conflict.Load(), draft.Load(), head)
 		case path == "/branches/trunk":
 			fmt.Fprintf(w, `{"name":"trunk","user_can_merge":%t,"enable_status_check":true,"status_check_contexts":["ci/test"],"required_approvals":2}`, allowed.Load())
 		case path == "/commits/"+head+"/status":
@@ -77,15 +78,43 @@ func testMergePull(t *testing.T, h Handler, projectID, token string) {
 	h.Git = gitea.Client{BaseURL: remote.URL, HTTP: remote.Client()}
 	var lock atomic.Value
 	lock.Store("latest")
-	var calls atomic.Int32
+	const adminAddress = "0x5555555555555555555555555555555555555555"
+	const contract = "0x3333333333333333333333333333333333333333"
+	var calls, simulations, ownerReads atomic.Int32
 	rpc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			ID     int
 			Method string
 			Params []json.RawMessage
 		}
-		if json.NewDecoder(r.Body).Decode(&in) != nil || in.Method != "eth_call" || len(in.Params) != 2 {
+		if json.NewDecoder(r.Body).Decode(&in) != nil {
+			t.Error("invalid RPC request")
+			return
+		}
+		if in.Method == "eth_getTransactionByHash" {
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":null}`, in.ID)
+			return
+		}
+		if in.Method != "eth_call" || len(in.Params) != 2 {
 			t.Error("expected eth_call")
+			return
+		}
+		var call struct{ From, To, Input string }
+		if json.Unmarshal(in.Params[0], &call) != nil || call.To != contract {
+			t.Error("wrong share contract")
+			return
+		}
+		switch {
+		case call.Input == "0x8da5cb5b":
+			ownerReads.Add(1)
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":"0x%024d%s"}`, in.ID, 0, adminAddress[2:])
+			return
+		case strings.HasPrefix(call.Input, "0xf2afc9d7"):
+			if call.From != adminAddress {
+				t.Error("wrong simulation sender")
+			}
+			simulations.Add(1)
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":"0x"}`, in.ID)
 			return
 		}
 		calls.Add(1)
@@ -113,6 +142,23 @@ func testMergePull(t *testing.T, h Handler, projectID, token string) {
 	const route = "/api/v1/projects/{project_id}/pulls/{pr}/merge"
 	router.Get(route+"-check", h.MergeCheck)
 	router.Post(route, h.MergePull)
+	const reservation = "/api/v1/projects/{project_id}/pulls/{pr}/reservation"
+	router.Get(reservation, h.Reservation)
+	router.Post(reservation, h.Reservation)
+	reserve := func(session, pr, query, body string) *httptest.ResponseRecorder {
+		path := "/api/v1/projects/" + projectID + "/pulls/" + pr + "/reservation" + query
+		method := http.MethodGet
+		if body != "" {
+			method = http.MethodPost
+		}
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Origin", h.Origin)
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(&http.Cookie{Name: "contribfund_session", Value: session})
+		res := httptest.NewRecorder()
+		router.ServeHTTP(res, req)
+		return res
+	}
 	request := func(pr, body string) *httptest.ResponseRecorder {
 		path := "/api/v1/projects/" + projectID + "/pulls/" + pr + "/merge"
 		method := "POST"
@@ -168,7 +214,11 @@ func testMergePull(t *testing.T, h Handler, projectID, token string) {
 	}
 	check(request("17", zero), 202, `"needsReview":false`)
 	check(request("17", zero), 409, "DECISION_EXISTS")
-	if writes.Load() != 1 || calls.Load() != 0 {
+	check(reserve(token, "17", "", ""), 200, `"merged":false`)
+	merged.Store(true)
+	check(reserve(token, "17", "", ""), 200, `"merged":true`)
+	merged.Store(false)
+	if writes.Load() != 1 || calls.Load() != 0 || ownerReads.Load() != 0 {
 		t.Fatal("zero reward must merge once without RPC")
 	}
 	sql(`INSERT INTO wallet_bindings(binding_id,user_id,chain_id,wallet_address,nonce_hash,verified_at,created_at)
@@ -181,7 +231,50 @@ func testMergePull(t *testing.T, h Handler, projectID, token string) {
 	}
 	resume := `{"decisionId":"` + decision.DecisionID + `",` + reward[1:]
 	check(request("18", resume), 409, "DECISION_NOT_READY")
+	// The signer is neither the project owner nor the PR author.
+	adminID := uuid.NewString()
+	admin, err := identity.NewSession(adminID, time.Now(), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sql(`INSERT INTO users (user_id,gitea_user_id,gitea_login,created_at,updated_at)
+  VALUES ($1,19,'dana',now(),now())`, adminID)
+	sql(`INSERT INTO sessions (session_id_hash,user_id,expires_at,last_seen_at,created_at)
+  VALUES ($1,$2,$3,now(),now())`, admin.Hash, adminID, admin.ExpiresAt)
+	query := "?decisionId=" + decision.DecisionID
+	prepare := `{"decisionId":"` + decision.DecisionID + `"}`
+	check(reserve(token, "18", "", ""), 200, `"canSign":false`)
+	check(reserve(token, "18", "", prepare), 403, "ADMIN_REQUIRED")
+	check(reserve(admin.Token, "18", query, ""), 404, "DECISION_NOT_FOUND")
+	sql(`INSERT INTO wallet_bindings(binding_id,user_id,chain_id,wallet_address,nonce_hash,verified_at,created_at)
+  VALUES (gen_random_uuid(),$1,44005,$2,repeat('d',64),now(),now())`, adminID, adminAddress)
+	check(reserve(admin.Token, "18", "", ""), 404, "DECISION_NOT_FOUND")
+	check(reserve(admin.Token, "17", query, ""), 404, "DECISION_NOT_FOUND")
+	check(reserve(admin.Token, "18", query, ""), 200, `"canSign":true`)
+	check(reserve(admin.Token, "18", "", resume), 400, "INVALID_JSON")
+	check(reserve(admin.Token, "18", "", prepare[:len(prepare)-1]+`,"txHash":"0x1234"}`), 422, "INVALID_TX_HASH")
+	ci.Store("pending")
+	check(reserve(admin.Token, "18", "", prepare), 409, "MERGE_BLOCKED")
+	ci.Store("success")
+	sql("UPDATE wallet_bindings SET revoked_at=now() WHERE wallet_address=$1", address)
+	check(reserve(admin.Token, "18", "", prepare), 409, "WALLET_CHANGED")
+	sql("UPDATE wallet_bindings SET revoked_at=NULL WHERE wallet_address=$1", address)
+	data := fmt.Sprintf("0xf2afc9d7%064s%064s%064x", strings.ReplaceAll(decision.DecisionID, "-", ""), address[2:], 50000000)
+	prepared := reserve(admin.Token, "18", "", prepare)
+	check(prepared, 200, `"data":"`+data+`"`)
+	check(prepared, 200, `"from":"`+adminAddress+`"`)
+	check(prepared, 200, `"to":"`+contract+`"`)
+	pending := prepare[:len(prepare)-1] + `,"txHash":"0x` + strings.Repeat("a", 64) + `"}`
+	ci.Store("failure")
+	check(reserve(admin.Token, "18", "", pending), 202, `"recorded":false`)
+	ci.Store("success")
+	check(reserve(token, "18", "", ""), 200, `"txHash":""`)
+	if simulations.Load() != 1 || writes.Load() != 1 {
+		t.Fatal("expected one simulation and no additional merge")
+	}
 	sql("UPDATE reward_decisions SET reserve_tx_hash='0x'||repeat('c',64) WHERE decision_id=$1", decision.DecisionID)
+	check(reserve(admin.Token, "18", "", pending), 409, "LOCK_ALREADY_RECORDED")
+	check(reserve(admin.Token, "18", "", prepare), 409, "LOCK_ALREADY_RECORDED")
 	allowed.Store(false)
 	check(request("18", resume), 409, "MERGE_BLOCKED")
 	allowed.Store(true)
@@ -207,6 +300,8 @@ func testMergePull(t *testing.T, h Handler, projectID, token string) {
 	check(a, 202, `"needsReview":true`)
 	check(b, 409, "DECISION_NOT_READY")
 	check(request("18", resume), 409, "DECISION_NOT_READY")
+	check(reserve(admin.Token, "18", query, ""), 404, "DECISION_NOT_FOUND")
+	check(reserve(token, "18", "", ""), 200, `"merged":false`)
 	var status string
 	err = h.Pool.QueryRow(t.Context(), "SELECT status FROM reward_decisions WHERE decision_id=$1", decision.DecisionID).Scan(&status)
 	if err != nil || status != "merging" || writes.Load() != 2 || calls.Load() != 5 {
