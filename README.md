@@ -56,6 +56,36 @@ Database tests skip without their dedicated connection strings. Use three separa
 
 For the local API, apply all three migrations in order to a separate database and set `DATABASE_URL`, the Gitea OAuth settings in `cmd/api/main.go` and `WEB_ORIGIN` (scheme, host and optional port, no trailing slash). Run `go run ./cmd/api` behind a same-origin HTTPS endpoint for the secure session cookie.
 
+### Finalized project events
+
+From `backend/`, use a service database with migrations 000002 through 000005.
+Apply `000015_chain_events.sql` once, then run the indexer alongside the API.
+It needs only `DATABASE_URL` and `AEVUM_RPC_URL`. The RPC must serve chain 44005,
+finalized headers, batched block reads, deployment receipts and historical logs.
+
+```bash
+psql -X "$DATABASE_URL" -v ON_ERROR_STOP=1 -1 -f migrations/000015_chain_events.sql
+go run ./cmd/indexer
+```
+
+The indexer discovers deployed share contracts in `project_contracts`. It includes
+the deployment block and tracks transfers, allocation, rewards and quota votes.
+`chain_blocks` includes empty blocks. Each batch commits raw `chain_events` and
+its `chain_event_cursors` position together. Stop and restart to resume.
+An inconsistent block hash leaves the affected cursor unchanged. Check the RPC
+and the recorded chain history before resuming. No automatic rollback is performed.
+
+```sql
+SELECT chain_id, encode(contract_address, 'hex') AS contract, scope,
+       block_number, encode(block_hash, 'hex') AS block_hash
+FROM chain_event_cursors ORDER BY block_number;
+```
+
+For the recovery test, set `INDEXER_TEST_DATABASE_URL` to a separate disposable
+PostgreSQL database with permission to create a schema. Run
+`go test -race -count=1 ./internal/indexer`. The test applies the migration
+inside its own schema and removes it when finished.
+
 ## Planned architecture
 
 ```text
