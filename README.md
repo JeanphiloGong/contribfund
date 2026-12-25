@@ -89,6 +89,16 @@ To reproduce the key alone, run `REPO_ID=42 DEFAULT_BRANCH=main go run ./cmd/mer
 
 To replay the verification against a simulated Gitea server, set `MERGE_TEST_DATABASE_URL` to a fresh local PostgreSQL database named `cf_merge_test` over a Unix socket, apply migrations 000002–000006 and run `go test -count=1 ./cmd/merge-key` from `backend/`.
 
+### Register a verified contribution
+
+Apply `backend/migrations/000007_contributions.sql` after 000006 in the isolated database. With the same trusted Gitea site and decision settings as above, run `backend/scripts/verify-merge.sh --register` from the repository root. Omitting the flag keeps verification read-only.
+
+A successful registration prints the decision ID. The contribution and decision status change together. A zero reward ends at `no_reward`. A positive reward enters `merged` with its existing reservation intact. Registration creates no payout transaction.
+
+Replaying the same evidence succeeds without output. A different decision claiming the same merge in one project fails with `one_contribution_per_merge`. The losing decision stays in `merging` for manual review.
+
+For the concurrency test, point `CONTRIBUTION_TEST_DATABASE_URL` at a fresh local `cf_contribution_test` database over a Unix socket with migrations 000002–000007 applied. Run `go test -race -count=1 ./cmd/merge-key -run '^TestRegisterContribution$'` from `backend/`. The test uses a simulated Gitea server and two PostgreSQL sessions competing to register the same PR.
+
 ## Planned architecture
 
 ```text
