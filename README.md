@@ -99,7 +99,7 @@ Replaying the same evidence succeeds without output. A different decision claimi
 
 For the concurrency test, point `CONTRIBUTION_TEST_DATABASE_URL` at a fresh local `cf_contribution_test` database over a Unix socket with migrations 000002–000007 applied. Run `go test -race -count=1 ./cmd/merge-key -run '^TestRegisterContribution$'` from `backend/`. The test uses a simulated Gitea server and two PostgreSQL sessions competing to register the same PR.
 
-### Check eligibility and sign a reward
+### Sign and broadcast a reward
 
 Run `backend/scripts/test-reward-worker.sh` from the repository root for a disposable exercise with PostgreSQL, Anvil, and a simulated Gitea server. It needs Go, Python 3, jq, Foundry, local Solidity dependencies, and PostgreSQL server tools.
 
@@ -115,9 +115,19 @@ For an isolated project, apply migrations 000002–000007 and use a deployed Cor
 
 Each run takes one pass under a PostgreSQL session lock. It verifies Gitea evidence, records new contributions, and rechecks existing ones. Zero rewards end at `no_reward`. Positive rewards must retain their wallet binding, executor authorization, original reservation and unused contribution key. The worker checks the contract at both finalized and latest blocks.
 
-The worker estimates gas, locks and rechecks the decision and wallet binding, then signs `releaseReward` locally. It stores the signed bytes and transaction hash in `reward_attempts` and marks the decision `submitted` in one transaction. A `stored` log shows the decision ID and hash. At this checkpoint, the worker never broadcasts the transaction. Protect the database as anyone with the signed bytes can broadcast it.
+The worker estimates gas, locks and rechecks the decision and wallet binding, then signs `releaseReward` locally. It stores the signed bytes and transaction hash in `reward_attempts` and marks the decision `submitted` in one transaction. A `stored` log shows the decision ID and hash. Protect the database as anyone with the signed bytes can broadcast it.
 
-Use one dedicated executor per database. Any `submitted` attempt blocks further signing across restarts to avoid reusing its nonce. A decision may be signed a second time only after its first attempt is recorded as `reverted` and the decision enters `retry`.
+Run the same command again to broadcast. Each pass handles existing `submitted` transactions first. The worker verifies the stored signature, hash and contract call, then checks for a receipt and a known transaction before contacting Gitea. Only when both lookups report no result does it recheck the merge, eligibility and nonce and send the original signed bytes. A changed binding blocks a new broadcast. Transactions already sent remain observable.
+
+For a continuous exercise in the isolated environment, run the following loop from `backend/`. Stop with Ctrl+C and restart with the same environment to resume by hash.
+
+```bash
+while go run ./cmd/reward-worker; do
+    sleep 5
+done
+```
+
+A receipt log reports the observed status. Both database records stay `submitted` until final settlement is implemented. Use one dedicated executor per database. Any `submitted` attempt blocks further signing across restarts to avoid reusing its nonce. A decision may be signed a second time only after its first attempt is recorded as `reverted` and the decision enters `retry`.
 
 ## Planned architecture
 

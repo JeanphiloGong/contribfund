@@ -99,9 +99,10 @@ func run() error {
 		return nil
 	}
 	log.Print("executor ", w.from)
-	// Submitted transactions await receipt processing and must not be re-qualified.
+	// Resume existing attempts first. Newly signed transactions wait for the next pass.
 	rows, err := w.db.Query(ctx, `SELECT decision_id FROM reward_decisions
-		WHERE status IN ('merging','merged','retry') ORDER BY created_at,decision_id`)
+		WHERE status IN ('merging','merged','retry','submitted')
+		ORDER BY (status='submitted') DESC,created_at,decision_id`)
 	if err != nil {
 		return err
 	}
@@ -125,34 +126,41 @@ func run() error {
 
 func (w *worker) step(ctx context.Context, id uuid.UUID) error {
 	a := award{id: id, lock: common.BytesToHash(id[:])}
-	var token, to, units string
-	var key []byte
+	var token, to, units, hash string
+	var key, raw []byte
 	err := w.db.QueryRow(ctx, `
 		SELECT d.status,p.gitea_owner,p.name,p.gitea_repository_id,d.pr_number,
 		       d.recipient_id,d.head_sha,c.contract_address,coalesce(d.recipient,''),
-		       d.amount::text,coalesce(d.reserve_tx_hash,''),coalesce(f.merge_sha,''),f.merge_key
+		       d.amount::text,coalesce(d.reserve_tx_hash,''),coalesce(f.merge_sha,''),f.merge_key,
+		       coalesce(t.tx_hash,''),t.signed_transaction
 		FROM reward_decisions d JOIN projects p USING(project_id)
 		JOIN project_contracts c USING(project_id)
 		LEFT JOIN contributions f USING(project_id,decision_id)
+		LEFT JOIN reward_attempts t ON t.decision_id=d.decision_id AND t.status='submitted'
 		WHERE d.decision_id=$1 AND c.status='deployed' AND c.chain_id=44005
-		  AND d.status IN ('merging','merged','retry')`, id).Scan(
+		  AND d.status IN ('merging','merged','retry','submitted')`, id).Scan(
 		&a.status, &a.repoOwner, &a.name, &a.repo, &a.pr, &a.author, &a.head, &token, &to,
-		&units, &a.reserveHash, &a.merge, &key)
+		&units, &a.reserveHash, &a.merge, &key, &hash, &raw)
 	if err != nil {
 		return err
 	}
 	a.key = common.BytesToHash(key)
-	if err := w.verifyMerge(ctx, &a); err != nil {
-		return err
-	}
-	if a.status == "no_reward" {
-		return nil
+	if a.status != "submitted" {
+		if err := w.verifyMerge(ctx, &a); err != nil {
+			return err
+		}
+		if a.status == "no_reward" {
+			return nil
+		}
 	}
 	if !common.IsHexAddress(token) || !common.IsHexAddress(to) {
 		return errors.New("invalid award address")
 	}
 	a.token, a.to = common.HexToAddress(token), common.HexToAddress(to)
 	a.amount, _ = new(big.Int).SetString(units, 10)
+	if a.status == "submitted" {
+		return w.resume(ctx, a, hash, raw)
+	}
 	if err := w.eligible(ctx, a); err != nil {
 		return err
 	}

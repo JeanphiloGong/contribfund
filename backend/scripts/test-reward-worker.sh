@@ -76,13 +76,28 @@ SELECT gen_random_uuid(),:'project_id',n,repeat('a',40),:'reviewer',9,0,'review'
 FROM unnest(ARRAY[17,19,20]) n;
 SQL
 
-# Serve only the repository, PRs and commits expected by this exercise.
+# Serve the Gitea fixture and inject RPC failures against the isolated node.
 python3 - "$LAB_DIR/url" <<'PY' &
-import json, sys
+import json, os, sys
+from urllib.request import Request, urlopen
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-class Gitea(BaseHTTPRequestHandler):
+class Fixture(BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        method = json.loads(body)["method"]
+        if self.path == "/lookup-error" and method == "eth_getTransactionByHash":
+            return self.send_error(503)
+        request = Request(os.environ["ETH_RPC_URL"], body, {"Content-Type": "application/json"})
+        with urlopen(request) as response:
+            result = response.read()
+        if self.path == "/lost-response" and method == "eth_sendRawTransaction":
+            return self.send_error(504)
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(result)
+
     def do_GET(self):
         if "Authorization" in self.headers:
             return self.send_error(401)
@@ -106,7 +121,7 @@ class Gitea(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-with HTTPServer(("127.0.0.1", 0), Gitea) as server:
+with HTTPServer(("127.0.0.1", 0), Fixture) as server:
     Path(sys.argv[1]).write_text("http://127.0.0.1:%d" % server.server_port)
     server.serve_forever()
 PY
@@ -193,6 +208,7 @@ cast decode-transaction "$raw" --json | jq -e --arg executor "$executor" --arg t
     .chainId == "0xabe5" and .nonce == "0x0" and .value == "0x0" and .input == $input and
     (.signer | ascii_downcase) == ($executor | ascii_downcase) and
     (.to | ascii_downcase) == ($token | ascii_downcase)' >/dev/null
+[[ $(cast rpc eth_getTransactionByHash "$tx_hash") == null ]]
 echo "Verified signed releaseReward transaction and hash"
 
 # A pending signature prevents a second eligible PR from taking the same nonce.
@@ -203,21 +219,73 @@ lab_sql -c "INSERT INTO reward_decisions(decision_id,project_id,pr_number,head_s
     SELECT '$second',project_id,21,head_sha,reviewer_id,recipient_id,recipient,amount,reason,'merging','$second_hash'
     FROM reward_decisions WHERE decision_id='$decision'"
 cast rpc anvil_mine 0x80 >/dev/null
-"$LAB_DIR/worker" > "$LAB_DIR/round" 2>&1
-if grep -Eq "$decision|$second" "$LAB_DIR/round"; then
-    cat "$LAB_DIR/round"
-    exit 1
-fi
-[[ $(lab_sql -c "SELECT status FROM reward_decisions WHERE decision_id='$second'") == merged ]]
-[[ $(lab_sql -c 'SELECT count(*) FROM reward_attempts') == 1 ]]
-[[ $(lab_sql -c "$stored_sql") == "$tx_hash|$raw" ]]
+check_resume() {
+    "$LAB_DIR/worker" > "$LAB_DIR/round" 2>&1 || { cat "$LAB_DIR/round"; exit 1; }
+    grep -Fq "$1" "$LAB_DIR/round" || { cat "$LAB_DIR/round"; exit 1; }
+    [[ $(lab_sql -c "SELECT status FROM reward_decisions WHERE decision_id='$second'") == merged ]]
+    [[ $(lab_sql -c 'SELECT count(*) FROM reward_attempts') == 1 ]]
+    [[ $(lab_sql -c "$stored_sql") == "$tx_hash|$raw" ]]
+    echo "PR 18: $1"
+}
+
+lab_sql -c "UPDATE wallet_bindings SET revoked_at=now()"
+check_resume "$decision paused: recipient binding changed"
+jq -er '.private_keys[3] | sub("^0x";"")' "$LAB_DIR/accounts" > "$LAB_DIR/other-key"
+REWARD_KEY_FILE="$LAB_DIR/other-key" check_resume "$decision paused: stored signer or hash mismatch"
+lab_sql -c "UPDATE wallet_bindings SET revoked_at=NULL"
+lab_sql -c "UPDATE contributions SET merge_key=decode(repeat('00',32),'hex') WHERE decision_id='$decision'"
+check_resume "$decision paused: stored call mismatch"
+lab_sql -c "UPDATE contributions SET merge_key=decode(substr('$key',3),'hex') WHERE decision_id='$decision'"
+lab_sql -c "UPDATE reward_decisions SET head_sha=repeat('f',40) WHERE decision_id='$decision'"
+check_resume "$decision paused: review mismatch"
+lab_sql -c "UPDATE reward_decisions SET head_sha=repeat('a',40) WHERE decision_id='$decision'"
+snapshot=$(cast rpc evm_snapshot | jq -r .)
+send_to_token 'setRewardExecutor(address)' "$(cast address-zero)" >/dev/null
+check_resume "$decision paused: executor unavailable"
+cast rpc evm_revert "$snapshot" | jq -e '. == true' >/dev/null
+snapshot=$(cast rpc evm_snapshot | jq -r .)
+cast rpc anvil_setNonce "$executor" 0x1 >/dev/null
+check_resume "$decision paused: executor nonce changed"
+cast rpc evm_revert "$snapshot" | jq -e '. == true' >/dev/null
+ETH_RPC_URL="$GITEA/lookup-error" check_resume "$decision paused: 503"
 [[ $(cast rpc eth_getTransactionByHash "$tx_hash") == null ]]
 [[ $(cast nonce "$executor") == 0 ]]
-[[ $(cast call "$token" 'balanceOf(address)(uint256)' "$author") == 0 ]]
-echo "Restart preserved the only signed attempt without broadcasting"
 
-# Simulate the receipt processor recording a final revert and a consumed nonce.
-cast rpc anvil_setNonce "$executor" 0x1 >/dev/null
+# Lose the response after Anvil accepts the bytes. Restart while mining is paused.
+snapshot=$(cast rpc evm_snapshot | jq -r .)
+cast rpc evm_setAutomine false >/dev/null
+ETH_RPC_URL="$GITEA/lost-response" check_resume "broadcast unconfirmed, check original hash $tx_hash"
+cast rpc eth_getTransactionByHash "$tx_hash" | jq -e --arg hash "$tx_hash" '
+    .hash == $hash and .blockNumber == null' >/dev/null
+check_resume "$tx_hash already known"
+[[ $(cast call "$token" 'balanceOf(address)(uint256)' "$author") == 0 ]]
+
+# A dropped transaction can only be resubmitted with its original signature.
+cast rpc anvil_dropTransaction "$tx_hash" >/dev/null
+[[ $(cast rpc eth_getTransactionByHash "$tx_hash") == null ]]
+check_resume "broadcast $tx_hash"
+lab_sql -c "UPDATE wallet_bindings SET revoked_at=now()"
+check_resume "$tx_hash already known"
+cast rpc evm_setAutomine true >/dev/null
+cast rpc anvil_mine 0x80 >/dev/null
+check_resume "$tx_hash receipt status 1"
+check_resume "$tx_hash receipt status 1"
+[[ $(cast nonce "$executor") == 1 ]]
+[[ $(cast call "$token" 'balanceOf(address)(uint256)' "$author" | cut -d' ' -f1) == 50000000 ]]
+echo "One payout observed across restarts, both database records remain submitted"
+lab_sql -c "UPDATE wallet_bindings SET revoked_at=NULL"
+cast rpc evm_revert "$snapshot" | jq -e '. == true' >/dev/null
+
+# Replay the original bytes on the snapshot with permission revoked in flight.
+send_to_token 'setRewardExecutor(address)' "$(cast address-zero)" >/dev/null
+cast publish --async "$raw" >/dev/null
+cast rpc anvil_mine 0x80 >/dev/null
+check_resume "$tx_hash receipt status 0"
+[[ $(cast call "$token" 'balanceOf(address)(uint256)' "$author") == 0 ]]
+send_to_token 'setRewardExecutor(address)' "$executor" >/dev/null
+cast rpc anvil_mine 0x80 >/dev/null
+
+# Simulate the receipt processor recording the revert and authorizing one retry.
 lab_sql -c "UPDATE reward_attempts SET status='reverted';
     UPDATE reward_decisions SET status='retry' WHERE decision_id='$decision'"
 "$LAB_DIR/worker" > "$LAB_DIR/round" 2>&1
