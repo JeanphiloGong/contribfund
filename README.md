@@ -1,5 +1,7 @@
 # ContribFund
 
+[Build the pinned contract templates](templates/README.md) before running the backend. Project creation uses the Corporate deployment artifact and a signed allocation plan.
+
 ContribFund turns verified contributions to a Git repository into project-specific on-chain shares.
 
 A maintainer creates a project through ContribFund, defines the contribution and redemption rules, and funds the project treasury. Contributors work through the connected Gitea repository as usual. After a pull request is reviewed and merged, ContribFund verifies the merge evidence and records the contributor's project share. Contributors can hold their shares or redeem part of them according to the project's published rules.
@@ -137,3 +139,9 @@ The initial test settlement network is [Aevum Testnet](https://qday.io/build). T
 ## License
 
 Licensed under the [MIT License](LICENSE).
+
+## 投资者认购（隔离测试）
+
+使用链 ID 44005、支持 `subscribe` 的新 Corporate 部署和六位无手续费结算币。仅在 API 进程配置 `FUNDING_INVESTORS`，每项为 `项目 UUID/用户 UUID`，多项用英文逗号分隔。不配置时仅所有者可查看。重启 API 后将 `/projects/{项目 UUID}/funding` 发给获准测试者，项目详情仍只对所有者开放。此名单只控制站点访问，链上合约可被直接调用。
+
+运行 `backend` 下的 `go run ./cmd/indexer` 补扫历史。钱包绑定后按需授权本次金额，再单独确认认购。浏览器保留本账户原单和交易哈希供刷新后复核，结果未知时先核对钱包记录。授权不会随取消或过期自动撤销。

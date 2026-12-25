@@ -26,11 +26,12 @@ import (
 )
 
 type Handler struct {
-	Pool          *pgxpool.Pool
-	Git           gitea.Client
-	Chain         *aevum.Client
-	Origin        string
-	WebhookSecret string
+	Pool             *pgxpool.Pool
+	Git              gitea.Client
+	Chain            *aevum.Client
+	Origin           string
+	WebhookSecret    string
+	FundingInvestors string
 }
 
 var nameFormat = regexp.MustCompile(`^[A-Za-z0-9]+(-[A-Za-z0-9]+)*$`)

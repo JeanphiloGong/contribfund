@@ -109,6 +109,9 @@ function Detail({ id }: { id: string }) {
               <Button asChild>
                 <Link href={"/projects/" + id + "/allocation"}>额度调整与投票</Link>
               </Button>
+              <Button asChild variant="ghost" className="ml-2 border">
+                <Link href={"/projects/" + id + "/funding"}>项目融资</Link>
+              </Button>
               <Portfolio token={contract.contractAddress} id={id} />
             </>
           )}

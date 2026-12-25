@@ -175,4 +175,42 @@ func TestCreateReplay(t *testing.T) {
 		t.Fatalf("unexpected detail: %d %s", res.Code, res.Body)
 	}
 	t.Log("projects=1 contracts=1 status=pending")
+	t.Run("funding access is scoped to the project and investor", func(t *testing.T) {
+		investor := uuid.NewString()
+		bob, err := identity.NewSession(investor, time.Now(), time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		exec(`INSERT INTO users(user_id,gitea_user_id,gitea_login,created_at,updated_at)
+            VALUES ($1,18,'bob',now(),now())`, investor)
+		exec(`INSERT INTO sessions(session_id_hash,user_id,expires_at,last_seen_at,created_at)
+            VALUES ($1,$2,$3,now(),now())`, bob.Hash, investor, bob.ExpiresAt)
+		h.FundingInvestors = projectID + "/" + investor
+		auth := router.With(identityhttp.RequireAuthenticatedSession(identity.NewStore(pool), time.Now))
+		auth.Get("/api/v1/projects/{project_id}/funding", h.Funding)
+		auth.Get("/api/v1/projects/{project_id}/funding/history", h.FundingHistory)
+		for _, test := range []struct {
+			token, path string
+			code        int
+			eligible    bool
+		}{
+			{"", "/funding", 401, false},
+			{"", "/funding/history", 401, false},
+			{bob.Token, "", 404, false},
+			{bob.Token, "/funding", 200, true},
+			{bob.Token, "/funding/history", 409, false},
+			{session.Token, "/funding", 200, false},
+		} {
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+projectID+test.path, nil)
+			if test.token != "" {
+				req.AddCookie(&http.Cookie{Name: "contribfund_session", Value: test.token})
+			}
+			res := httptest.NewRecorder()
+			router.ServeHTTP(res, req)
+			var view fundingProject
+			if res.Code != test.code || (test.code == 200 && (json.Unmarshal(res.Body.Bytes(), &view) != nil || view.Eligible != test.eligible || view.Status != "pending")) {
+				t.Fatalf("%s: %d %s", test.path, res.Code, res.Body)
+			}
+		}
+	})
 }

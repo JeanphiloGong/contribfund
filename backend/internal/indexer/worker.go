@@ -17,10 +17,14 @@ import (
 )
 
 // Change the scope when adding topics so existing contracts are backfilled.
-const scope = "corporate-v1"
+const CorporateScope = "corporate-v2"
+
+var Offered = crypto.Keccak256Hash([]byte("Offered(uint256,uint256,uint256,uint256)"))
+var Subscribed = crypto.Keccak256Hash([]byte("Subscribed(uint256,address,uint256,uint256)"))
 
 var topics = []common.Hash{
 	crypto.Keccak256Hash([]byte("Transfer(address,address,uint256)")),
+	Offered, Subscribed,
 	crypto.Keccak256Hash([]byte("Configured(address,uint256)")),
 	crypto.Keccak256Hash([]byte("RewardReserved(bytes32,address,uint256)")),
 	crypto.Keccak256Hash([]byte("RewardCancelled(bytes32)")),
@@ -87,7 +91,7 @@ func (w Worker) advance(ctx context.Context, s source) error {
 	}
 	defer tx.Rollback(ctx)
 	var locked bool
-	if err = tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended($1, $2))`, scope+s.Address.Hex(), chainID).Scan(&locked); err != nil || !locked {
+	if err = tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended($1, $2))`, CorporateScope+s.Address.Hex(), chainID).Scan(&locked); err != nil || !locked {
 		return err
 	}
 
@@ -95,7 +99,7 @@ func (w Worker) advance(ctx context.Context, s source) error {
 	var anchor common.Hash
 	err = tx.QueryRow(ctx, `SELECT block_number,block_hash FROM chain_event_cursors
     WHERE chain_id=$1 AND contract_address=$2 AND deployment_tx_hash=$3 AND scope=$4`,
-		chainID, s.Address[:], s.Deployment[:], scope).Scan(&height, &anchor)
+		chainID, s.Address[:], s.Deployment[:], CorporateScope).Scan(&height, &anchor)
 	initial := errors.Is(err, pgx.ErrNoRows)
 	if initial {
 		receipt, e := w.RPC.TransactionReceipt(ctx, s.Deployment)
@@ -164,7 +168,7 @@ func (w Worker) advance(ctx context.Context, s source) error {
     VALUES($1,$2,$3,$4,$5,$6)
     ON CONFLICT (chain_id,contract_address,deployment_tx_hash,scope)
     DO UPDATE SET block_number=excluded.block_number,block_hash=excluded.block_hash`,
-		chainID, s.Address[:], s.Deployment[:], scope, last.Number.Uint64(), last.Hash().Bytes())
+		chainID, s.Address[:], s.Deployment[:], CorporateScope, last.Number.Uint64(), last.Hash().Bytes())
 	if err = tx.SendBatch(ctx, batch).Close(); err != nil {
 		return err
 	}

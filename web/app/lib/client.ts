@@ -75,6 +75,8 @@ export async function wallet(expected?: Address) {
 }
 
 const errors: Record<string, string> = {
+  INDEX_PENDING: "历史实收待核，索引未就绪或区块不一致，请稍后刷新。",
+  UNSUPPORTED_FUNDING: "当前项目的合约版本不支持融资记录。",
   NOTIFICATION_NOT_FOUND: "通知已失效或账户已变更，请刷新。",
   INVALID_NOTIFICATION: "请刷新后重新选择通知。",
   INVALID_FILTER: "筛选条件无效，请重新打开通知中心。",
