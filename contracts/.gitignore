@@ -4,3 +4,4 @@ broadcast/
 .env
 .env.*
 !.env.example
+/catalog.json
