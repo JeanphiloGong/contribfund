@@ -1,5 +1,7 @@
 # ContribFund
 
+[Build the pinned contract templates](templates/README.md) before running the backend. Project creation uses the Corporate deployment artifact and a signed allocation plan.
+
 ContribFund turns verified contributions to a Git repository into project-specific on-chain shares.
 
 A maintainer creates a project through ContribFund, defines the contribution and redemption rules, and funds the project treasury. Contributors work through the connected Gitea repository as usual. After a pull request is reviewed and merged, ContribFund verifies the merge evidence and records the contributor's project share. Contributors can hold their shares or redeem part of them according to the project's published rules.
@@ -157,7 +159,9 @@ Exit code 0 reports matching events and the observed block. Code 2 means no rece
 
 `GET /api/v1/me/contributions` returns an `items` array ordered by decision time, newest first. The session's Gitea user ID determines which contributions are visible, including those in repositories owned by other users. A missing or expired session returns 401. A signed-in author with no contributions receives an empty array.
 
-Each registered contribution appears once, including zero rewards. Amounts are strings in the smallest share unit. Zero rewards have a null recipient. The symbol is `repository@owner`. At this checkpoint, `txHash` and `attempt` are null even for retried payouts.
+Each payout attempt has its own row, newest first within a decision. `status` describes the current decision. `attempt` and `txHash` describe the individual transaction. A contribution without a transaction still appears once with both fields null. Zero rewards also have a null recipient. The symbol is `repository@owner`.
+
+The `amount` string is the decision amount in the smallest share unit. A successful retry produces two rows with the same amount and decision status, one for the confirmed transaction and one for the reverted transaction. Count only the confirmed attempt when reporting paid rewards for a given asset.
 
 To exercise the API with separate sessions, set `HISTORY_TEST_DATABASE_URL` to a fresh local `cf_history_test` database over a Unix socket with migrations 000002–000007 applied. From `backend/`, run `go test -race -count=1 ./cmd/api -run '^TestContributionHistory$'`.
 

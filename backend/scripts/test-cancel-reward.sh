@@ -5,7 +5,6 @@ umask 077
 cd "$(dirname "$0")/.."
 export PATH="$(pg_config --bindir):$PATH"
 unset PGHOSTADDR PGUSER PGSERVICE PGPORT
-(cd ../contracts && forge build --offline --quiet)
 LAB_DIR=$(mktemp -d)
 export LAB_DIR
 export LAB_DB="host=$LAB_DIR dbname=postgres"
@@ -33,25 +32,24 @@ endpoint=$(awk '/^Listening on 127[.]0[.]0[.]1:/ {print $3; exit}' "$LAB_DIR/anv
 export ETH_RPC_URL="http://${endpoint:?Anvil failed to start}"
 owner=$(jq -r '.available_accounts[0]' "$LAB_DIR/accounts")
 author=$(jq -r '.available_accounts[1]' "$LAB_DIR/accounts")
-deploy_contract() {
-    (cd ../contracts && forge create --offline --unlocked --from "$owner" --broadcast --json "$@") |
-        jq -er .deployedTo
-}
-asset=$(deploy_contract test/Lifecycle.t.sol:Asset)
-token=$(deploy_contract src/templates/corporate/Corporate.sol:Corporate --constructor-args jean/CF-Lab CFLAB "$asset" "$owner")
+repos=${REPOS:-"$(realpath ../../../..)"}
+asset=$(cd "$repos/contribfund-sdk" && forge create --offline test/fixtures/Asset.sol:Asset \
+    --rpc-url "$ETH_RPC_URL" --unlocked --from "$owner" --broadcast --json | jq -er .deployedTo)
+code=$(jq -er '.bytecode.object' ../templates/dist/corporate.json)
+args=$(cast abi-encode 'f(string,string,address,address,(uint256,uint256,uint256,uint256,uint256),bytes)' \
+    jean/CF-Lab CF-Lab@jean "$asset" "$owner" '(1000000000,300000000,400000000,200000000,100000000)' 0x)
+token=$(cast send --rpc-url "$ETH_RPC_URL" --unlocked --from "$owner" --json \
+    --create "$code${args#0x}" | jq -er .contractAddress)
 send_to_token() { cast send --unlocked --from "$owner" "$token" "$@" --json | jq -er .transactionHash; }
-send_to_token 'configure((uint256,address,uint256,uint256,uint256,uint256))' \
-    "(1000000000,$owner,300000000,400000000,200000000,100000000)" >/dev/null
-send_to_token 'issueFounders()' >/dev/null
 
 lab_sql -v token="$token" -v owner="$owner" <<'SQL'
 INSERT INTO users(user_id,gitea_user_id,gitea_login,created_at,updated_at)
 VALUES(gen_random_uuid(),1,'jean',now(),now()) RETURNING user_id \gset
 INSERT INTO projects(project_id,owner_id,gitea_owner,name,description,idempotency_key,request_hash)
 VALUES(gen_random_uuid(),:'user_id','jean','CF-Lab','','key','hash') RETURNING project_id \gset
-INSERT INTO project_contracts(project_id,chain_id,token_symbol,initial_owner,status,
+INSERT INTO project_contracts(project_id,chain_id,allocation,plan_signature,initial_owner,status,
     signed_transaction,deployment_tx_hash,contract_address)
-VALUES(:'project_id',44005,'CFLAB',:'owner','deployed','fixture','0x1',:'token');
+VALUES(:'project_id',44005,'{"cap":"1000000000","initial":"300000000","incentive":"400000000","funding":"200000000","unallocated":"100000000"}',decode(repeat('00',65),'hex'),:'owner','deployed','fixture','0x1',:'token');
 SQL
 insert_review() {
     lab_sql -v author="$author" -v head="$1" -v amount="${2:-50000000}" <<'SQL'
