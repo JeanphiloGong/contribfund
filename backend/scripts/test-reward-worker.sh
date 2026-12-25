@@ -94,7 +94,7 @@ class Gitea(BaseHTTPRequestHandler):
             data = {"number": n, "merged": n != 19, "user": {"id": 9},
                     "head": {"sha": ("d" if n == 20 else "a") * 40},
                     "base": {"ref": "main", "repo": {"id": 7}},
-                    "merge_commit_sha": ("b" if n == 18 else "c") * 40}
+                    "merge_commit_sha": {18: "b", 21: "e"}.get(n, "c") * 40}
         elif self.path.startswith(root + "/git/commits/"):
             data = {"sha": self.path.split("/")[-1]}
         else:
@@ -136,27 +136,18 @@ grep -q 'reward worker already running' "$LAB_DIR/busy"
 [[ $(lab_sql -c 'SELECT count(*) FROM contributions') == 0 ]]
 
 cast rpc anvil_mine 0x80 >/dev/null
-check_round eligible
-check_round eligible
-lab_sql -c "UPDATE reward_decisions SET status='submitted' WHERE decision_id='$decision'"
-"$LAB_DIR/worker" > "$LAB_DIR/round" 2>&1
-if grep -Fq "$decision" "$LAB_DIR/round"; then
-    echo "Rechecked a submitted decision" >&2
-    exit 1
-fi
-lab_sql -c "UPDATE reward_decisions SET status='retry' WHERE decision_id='$decision'"
-check_round eligible retry
-lab_sql -c "UPDATE reward_decisions SET status='merged' WHERE decision_id='$decision'"
 lab_sql -c "UPDATE wallet_bindings SET revoked_at=now()"
 check_round 'paused: recipient binding changed'
 lab_sql -c "UPDATE wallet_bindings SET revoked_at=NULL"
+lab_sql -c "UPDATE reward_decisions SET status='retry' WHERE decision_id='$decision'"
+check_round 'paused: decision, binding or attempt history changed' retry
+lab_sql -c "UPDATE reward_decisions SET status='merged' WHERE decision_id='$decision'"
 send_to_token 'setRewardExecutor(address)' "$(cast address-zero)" >/dev/null
 check_round 'paused: executor unavailable'
 cast rpc anvil_mine 0x80 >/dev/null
 send_to_token 'setRewardExecutor(address)' "$executor" >/dev/null
 check_round 'paused: executor unavailable'
 cast rpc anvil_mine 0x80 >/dev/null
-check_round eligible
 lab_sql -c "UPDATE contributions SET merge_sha=repeat('f',40) WHERE decision_id='$decision'"
 check_round 'paused: contribution mismatch'
 lab_sql -c "UPDATE contributions SET merge_sha=repeat('b',40) WHERE decision_id='$decision'"
@@ -165,6 +156,7 @@ lab_sql -c "UPDATE contributions SET merge_sha=repeat('b',40) WHERE decision_id=
 
 # A different lock consuming this key must block PR 18 even while its own lock exists.
 key=$(lab_sql -c "SELECT '0x'||encode(merge_key,'hex') FROM contributions WHERE decision_id='$decision'")
+snapshot=$(cast rpc evm_snapshot | jq -r .)
 other=$(cast keccak other-lock)
 send_to_token 'reserveReward(bytes32,address,uint256)' "$other" "$author" 1 >/dev/null
 cast send --unlocked --from "$executor" "$token" 'releaseReward(bytes32,bytes32)' "$other" "$key" >/dev/null
@@ -174,3 +166,69 @@ check_round 'paused: lock mismatch'
 send_to_token 'transferOwnership(address)' "$executor" >/dev/null
 cast send --unlocked --from "$executor" "$token" 'acceptOwnership()' >/dev/null
 check_round 'paused: executor is now the share owner'
+cast rpc evm_revert "$snapshot" | jq -e '. == true' >/dev/null
+
+# Force the decision update to fail after the signed attempt was inserted.
+lab_sql -c "ALTER TABLE reward_decisions ADD CONSTRAINT fail_submission CHECK (status <> 'submitted')"
+if "$LAB_DIR/worker" > "$LAB_DIR/round" 2>&1; then
+    echo "Expected submission failure" >&2
+    exit 1
+fi
+grep -q 'cannot store signed reward: .*fail_submission' "$LAB_DIR/round" || { cat "$LAB_DIR/round"; exit 1; }
+[[ $(lab_sql -c 'SELECT count(*) FROM reward_attempts') == 0 ]]
+[[ $(lab_sql -c "SELECT status FROM reward_decisions WHERE decision_id='$decision'") == merged ]]
+[[ $(cast nonce "$executor") == 0 ]]
+lab_sql -c 'ALTER TABLE reward_decisions DROP CONSTRAINT fail_submission'
+echo "Failed status update rolled back the signed attempt"
+
+"$LAB_DIR/worker" > "$LAB_DIR/round" 2>&1
+stored_sql="SELECT tx_hash,'0x'||encode(signed_transaction,'hex') FROM reward_attempts
+    JOIN reward_decisions USING(decision_id) WHERE decision_id='$decision'
+    AND reward_attempts.status='submitted' AND reward_decisions.status='submitted'"
+IFS='|' read -r tx_hash raw <<< "$(lab_sql -c "$stored_sql")"
+grep -Fq "$decision stored $tx_hash" "$LAB_DIR/round" || { cat "$LAB_DIR/round"; exit 1; }
+[[ $(cast keccak "$raw") == "$tx_hash" ]]
+expected=$(cast calldata 'releaseReward(bytes32,bytes32)' "$lock" "$key")
+cast decode-transaction "$raw" --json | jq -e --arg executor "$executor" --arg token "$token" --arg input "$expected" '
+    .chainId == "0xabe5" and .nonce == "0x0" and .value == "0x0" and .input == $input and
+    (.signer | ascii_downcase) == ($executor | ascii_downcase) and
+    (.to | ascii_downcase) == ($token | ascii_downcase)' >/dev/null
+echo "Verified signed releaseReward transaction and hash"
+
+# A pending signature prevents a second eligible PR from taking the same nonce.
+second=22222222-2222-4222-8222-222222222222
+second_hash=$(send_to_token 'reserveReward(bytes32,address,uint256)' "0x00000000000000000000000000000000${second//-/}" "$author" 50000000)
+lab_sql -c "INSERT INTO reward_decisions(decision_id,project_id,pr_number,head_sha,reviewer_id,
+    recipient_id,recipient,amount,reason,status,reserve_tx_hash)
+    SELECT '$second',project_id,21,head_sha,reviewer_id,recipient_id,recipient,amount,reason,'merging','$second_hash'
+    FROM reward_decisions WHERE decision_id='$decision'"
+cast rpc anvil_mine 0x80 >/dev/null
+"$LAB_DIR/worker" > "$LAB_DIR/round" 2>&1
+if grep -Eq "$decision|$second" "$LAB_DIR/round"; then
+    cat "$LAB_DIR/round"
+    exit 1
+fi
+[[ $(lab_sql -c "SELECT status FROM reward_decisions WHERE decision_id='$second'") == merged ]]
+[[ $(lab_sql -c 'SELECT count(*) FROM reward_attempts') == 1 ]]
+[[ $(lab_sql -c "$stored_sql") == "$tx_hash|$raw" ]]
+[[ $(cast rpc eth_getTransactionByHash "$tx_hash") == null ]]
+[[ $(cast nonce "$executor") == 0 ]]
+[[ $(cast call "$token" 'balanceOf(address)(uint256)' "$author") == 0 ]]
+echo "Restart preserved the only signed attempt without broadcasting"
+
+# Simulate the receipt processor recording a final revert and a consumed nonce.
+cast rpc anvil_setNonce "$executor" 0x1 >/dev/null
+lab_sql -c "UPDATE reward_attempts SET status='reverted';
+    UPDATE reward_decisions SET status='retry' WHERE decision_id='$decision'"
+"$LAB_DIR/worker" > "$LAB_DIR/round" 2>&1
+grep -Fq "$decision stored " "$LAB_DIR/round" || { cat "$LAB_DIR/round"; exit 1; }
+[[ $(lab_sql -c "SELECT count(*) FROM reward_attempts WHERE decision_id='$decision'") == 2 ]]
+lab_sql -c "UPDATE reward_attempts SET status='reverted';
+    UPDATE reward_decisions SET status='retry' WHERE decision_id='$decision'"
+cast rpc anvil_setNonce "$executor" 0x2 >/dev/null
+"$LAB_DIR/worker" > "$LAB_DIR/round" 2>&1
+grep -Fq "$decision paused: decision, binding or attempt history changed" "$LAB_DIR/round"
+grep -Fq "$second stored " "$LAB_DIR/round"
+[[ $(lab_sql -c "SELECT count(*) FROM reward_attempts WHERE decision_id='$decision'") == 2 ]]
+[[ $(cast nonce "$executor") == 2 ]]
+echo "Only one retry allowed, next eligible PR can proceed"

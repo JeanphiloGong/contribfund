@@ -99,7 +99,7 @@ Replaying the same evidence succeeds without output. A different decision claimi
 
 For the concurrency test, point `CONTRIBUTION_TEST_DATABASE_URL` at a fresh local `cf_contribution_test` database over a Unix socket with migrations 000002–000007 applied. Run `go test -race -count=1 ./cmd/merge-key -run '^TestRegisterContribution$'` from `backend/`. The test uses a simulated Gitea server and two PostgreSQL sessions competing to register the same PR.
 
-### Check reward eligibility
+### Check eligibility and sign a reward
 
 Run `backend/scripts/test-reward-worker.sh` from the repository root for a disposable exercise with PostgreSQL, Anvil, and a simulated Gitea server. It needs Go, Python 3, jq, Foundry, local Solidity dependencies, and PostgreSQL server tools.
 
@@ -115,7 +115,9 @@ For an isolated project, apply migrations 000002–000007 and use a deployed Cor
 
 Each run takes one pass under a PostgreSQL session lock. It verifies Gitea evidence, records new contributions, and rechecks existing ones. Zero rewards end at `no_reward`. Positive rewards must retain their wallet binding, executor authorization, original reservation and unused contribution key. The worker checks the contract at both finalized and latest blocks.
 
-An `eligible` log reports the result of this pass. The worker only derives the executor address from the key file. It never signs or broadcasts transactions at this checkpoint. A paused decision can be checked again on the next run. Submitted transactions are left for receipt processing.
+The worker estimates gas, locks and rechecks the decision and wallet binding, then signs `releaseReward` locally. It stores the signed bytes and transaction hash in `reward_attempts` and marks the decision `submitted` in one transaction. A `stored` log shows the decision ID and hash. At this checkpoint, the worker never broadcasts the transaction. Protect the database as anyone with the signed bytes can broadcast it.
+
+Use one dedicated executor per database. Any `submitted` attempt blocks further signing across restarts to avoid reusing its nonce. A decision may be signed a second time only after its first attempt is recorded as `reverted` and the decision enters `retry`.
 
 ## Planned architecture
 

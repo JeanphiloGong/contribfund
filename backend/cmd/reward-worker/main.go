@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/ecdsa"
 	_ "embed"
 	"errors"
 	"fmt"
@@ -32,12 +33,14 @@ type worker struct {
 	chain *ethclient.Client
 	git   gitea.Client
 	sdk   abi.ABI
+	key   *ecdsa.PrivateKey
 	from  common.Address
 }
 
 type award struct {
 	id                                   uuid.UUID
 	status, repoOwner, name, head, merge string
+	reserveHash                          string
 	repo, pr, author                     int64
 	token, to                            common.Address
 	amount                               *big.Int
@@ -62,7 +65,7 @@ func run() error {
 	if err != nil {
 		return errors.New("cannot load executor key")
 	}
-	w := worker{from: crypto.PubkeyToAddress(key.PublicKey)}
+	w := worker{key: key, from: crypto.PubkeyToAddress(key.PublicKey)}
 	w.sdk, err = abi.JSON(strings.NewReader(shareJSON))
 	if err != nil {
 		return err
@@ -111,6 +114,9 @@ func run() error {
 			return err
 		}
 		if err := w.step(ctx, id); err != nil {
+			if errors.Is(err, errStoreReward) {
+				return fmt.Errorf("%s: %w", id, err)
+			}
 			log.Printf("%s paused: %v", id, err)
 		}
 	}
@@ -124,14 +130,14 @@ func (w *worker) step(ctx context.Context, id uuid.UUID) error {
 	err := w.db.QueryRow(ctx, `
 		SELECT d.status,p.gitea_owner,p.name,p.gitea_repository_id,d.pr_number,
 		       d.recipient_id,d.head_sha,c.contract_address,coalesce(d.recipient,''),
-		       d.amount::text,coalesce(f.merge_sha,''),f.merge_key
+		       d.amount::text,coalesce(d.reserve_tx_hash,''),coalesce(f.merge_sha,''),f.merge_key
 		FROM reward_decisions d JOIN projects p USING(project_id)
 		JOIN project_contracts c USING(project_id)
 		LEFT JOIN contributions f USING(project_id,decision_id)
 		WHERE d.decision_id=$1 AND c.status='deployed' AND c.chain_id=44005
 		  AND d.status IN ('merging','merged','retry')`, id).Scan(
 		&a.status, &a.repoOwner, &a.name, &a.repo, &a.pr, &a.author, &a.head, &token, &to,
-		&units, &a.merge, &key)
+		&units, &a.reserveHash, &a.merge, &key)
 	if err != nil {
 		return err
 	}
@@ -150,8 +156,7 @@ func (w *worker) step(ctx context.Context, id uuid.UUID) error {
 	if err := w.eligible(ctx, a); err != nil {
 		return err
 	}
-	log.Print(a.id, " eligible")
-	return nil
+	return w.prepare(ctx, a)
 }
 
 func (w *worker) verifyMerge(ctx context.Context, a *award) error {
