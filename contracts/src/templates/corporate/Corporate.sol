@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.24;
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {Checkpoints} from "@openzeppelin/contracts/utils/structs/Checkpoints.sol";
 import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
@@ -9,7 +12,9 @@ import {ContribShare} from "../../sdk/ContribShare.sol";
 import {ContribRewardShare} from "../../sdk/ContribRewardShare.sol";
 import {CorporateTreasury} from "./CorporateTreasury.sol";
 
-contract Corporate is ContribRewardShare {
+contract Corporate is ContribRewardShare, ReentrancyGuard {
+    using SafeERC20 for IERC20;
+
     error InvalidInput();
     CorporateTreasury public immutable treasury;
     IERC20 public immutable settlementToken;
@@ -184,6 +189,10 @@ contract Corporate is ContribRewardShare {
     );
     event Offered(uint256 indexed round, uint256 units, uint256 price, uint256 closes);
 
+    event Subscribed(
+        uint256 indexed round, address indexed investor, uint256 units, uint256 amount
+    );
+
     function availableQuota(Pool source) public view returns (uint256) {
         if (source == Pool.Rewards) return remainingRewards - lockedRewards;
         if (source == Pool.Funding) {
@@ -271,5 +280,30 @@ contract Corporate is ContribRewardShare {
         price = terms.unitPrice;
         closes = terms.end;
         emit Offered(round, roundLeft, price, closes);
+    }
+
+    function subscribe(uint256 revision, uint256 units, uint256 maxCost, uint256 deadline)
+        external
+        nonReentrant
+    {
+        if (
+            revision != round || block.timestamp >= closes || block.timestamp >= deadline
+                || units == 0 || units > roundLeft
+        ) revert InvalidInput();
+
+        // Price is quoted per whole share; round fractional payments up to the smallest unit.
+        uint256 due = Math.mulDiv(units, price, 1e6, Math.Rounding.Ceil);
+        if (due > maxCost) revert InvalidInput();
+
+        roundLeft -= units;
+        remainingFunding -= units;
+        uint256 beforeBalance = settlementToken.balanceOf(address(treasury));
+        settlementToken.safeTransferFrom(msg.sender, address(treasury), due);
+        if (settlementToken.balanceOf(address(treasury)) != beforeBalance + due) {
+            revert InvalidInput();
+        }
+
+        _issue(msg.sender, units);
+        emit Subscribed(revision, msg.sender, units, due);
     }
 }
