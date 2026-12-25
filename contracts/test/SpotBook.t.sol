@@ -1,16 +1,14 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.24;
 
-import {LifecycleTest, Asset} from "./Lifecycle.t.sol";
-import {Corporate} from "../src/templates/corporate/Corporate.sol";
+import {LifecycleTest, Asset} from "@corporate/test/Lifecycle.t.sol";
+import {Corporate} from "@corporate/src/Corporate.sol";
 import {SpotBook} from "../src/market/SpotBook.sol";
 
 contract SpotBookTest is LifecycleTest {
     SpotBook internal book;
 
     function prepareMarket() internal {
-        s.configure(Corporate.Plan(1000e6, address(this), 300e6, 400e6, 200e6, 100e6));
-        s.issueFounders();
         s.setRewardExecutor(address(0xE1));
         s.reserveReward("pr", alice, 50e6);
         vm.prank(address(0xE1));

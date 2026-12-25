@@ -2,7 +2,7 @@
 pragma solidity 0.8.24;
 
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
-import {LifecycleTest, Asset} from "./Lifecycle.t.sol";
+import {LifecycleTest, Asset} from "@corporate/test/Lifecycle.t.sol";
 import {SpotBook} from "../src/market/SpotBook.sol";
 
 contract FeeAsset is Asset {

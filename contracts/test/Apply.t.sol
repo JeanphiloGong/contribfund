@@ -3,8 +3,8 @@ pragma solidity 0.8.24;
 
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
-import {LifecycleTest} from "./Lifecycle.t.sol";
-import {Corporate} from "../src/templates/corporate/Corporate.sol";
+import {LifecycleTest} from "@corporate/test/Lifecycle.t.sol";
+import {Corporate} from "@corporate/src/Corporate.sol";
 import {IListingMandate, MarketFactory} from "../src/market/MarketFactory.sol";
 
 // The council account models execution of a governance decision.
@@ -41,6 +41,7 @@ contract CommunityShare is ERC20, IListingMandate {
 
 contract ApplyTest is LifecycleTest {
     function testNoSupply() public {
+        vm.mockCall(address(s), abi.encodeCall(s.totalSupply, ()), abi.encode(uint256(0)));
         MarketFactory factory = new MarketFactory(u, bob);
         vm.expectRevert();
         factory.applyForListing(address(s));
@@ -52,8 +53,7 @@ contract ApplyTest is LifecycleTest {
     function testReapply() public {
         MarketFactory factory = new MarketFactory(u, bob);
         address share = address(s);
-        s.configure(Corporate.Plan(1000e6, alice, 300e6, 400e6, 200e6, 100e6));
-        s.issueFounders();
+        s.transfer(alice, 300e6);
         vm.prank(alice);
         vm.expectRevert();
         factory.applyForListing(share);
@@ -132,8 +132,6 @@ contract ApplyTest is LifecycleTest {
 
     function testProjectBindingOnlyAppliesToCurrentRequest() public {
         MarketFactory factory = new MarketFactory(u, bob);
-        s.configure(Corporate.Plan(1000e6, address(this), 300e6, 400e6, 200e6, 100e6));
-        s.issueFounders();
         vm.prank(address(s));
         factory.applyForListing(address(s));
         assertTrue(factory.bindOnApproval(address(s)));

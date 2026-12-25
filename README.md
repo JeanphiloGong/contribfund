@@ -1,5 +1,7 @@
 # ContribFund
 
+[Build the pinned contract templates](templates/README.md) before running the backend. Project creation uses the Corporate deployment artifact and a signed allocation plan.
+
 ContribFund turns verified contributions to a Git repository into project-specific on-chain shares.
 
 A maintainer creates a project through ContribFund, defines the contribution and redemption rules, and funds the project treasury. Contributors work through the connected Gitea repository as usual. After a pull request is reviewed and merged, ContribFund verifies the merge evidence and records the contributor's project share. Contributors can hold their shares or redeem part of them according to the project's published rules.

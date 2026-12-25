@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.24;
 
-import {LifecycleTest, Asset} from "./Lifecycle.t.sol";
+import {LifecycleTest, Asset} from "@corporate/test/Lifecycle.t.sol";
 import {SpotBook} from "../src/market/SpotBook.sol";
-import {ContribShare} from "../src/sdk/ContribShare.sol";
+import {ContribShare} from "@contribfund/sdk/share/ContribShare.sol";
 
 contract TwoDecimalShare is ContribShare {
     constructor() ContribShare("Other", "TWO", 2, msg.sender) {}

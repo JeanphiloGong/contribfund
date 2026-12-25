@@ -4,3 +4,15 @@
 [submodule "contracts/lib/openzeppelin-contracts"]
 	path = contracts/lib/openzeppelin-contracts
 	url = https://github.com/OpenZeppelin/openzeppelin-contracts.git
+[submodule "contracts/lib/contribfund-sdk"]
+	path = contracts/lib/contribfund-sdk
+	url = https://github.com/JeanphiloGong/contribfund-sdk.git
+[submodule "contracts/lib/contribfund-corporate"]
+	path = contracts/lib/contribfund-corporate
+	url = https://github.com/JeanphiloGong/contribfund-corporate.git
+[submodule "contracts/lib/contribfund-cooperative"]
+	path = contracts/lib/contribfund-cooperative
+	url = https://github.com/JeanphiloGong/contribfund-cooperative.git
+[submodule "contracts/lib/contribfund-dao"]
+	path = contracts/lib/contribfund-dao
+	url = https://github.com/JeanphiloGong/contribfund-dao.git
