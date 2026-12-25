@@ -15,6 +15,19 @@ contract CorporateTreasury is ContribTreasury, ReentrancyGuard, ISpendingTreasur
         Sponsorship
     }
 
+    struct Bid {
+        address seller;
+        uint256 units;
+        uint256 cost;
+        uint256 end;
+        bool closed;
+    }
+
+    event BuybackApproved(
+        bytes32 indexed id, address indexed seller, uint256 units, uint256 cost, uint256 end
+    );
+    event Expired(bytes32 indexed id);
+    event Repurchased(bytes32 indexed id, address indexed seller, uint256 units, uint256 cost);
     event Received(address indexed payer, Source source, uint256 amount);
     event Paid(
         address indexed policy,
@@ -27,6 +40,7 @@ contract CorporateTreasury is ContribTreasury, ReentrancyGuard, ISpendingTreasur
     uint256 public committed;
     ISpendingPolicy public override spendingPolicy;
     mapping(bytes32 => bool) public paid;
+    mapping(bytes32 => Bid) public bids;
 
     constructor(IERC20 currency, address admin) ContribTreasury(currency, admin) {
         spendingPolicy = new SingleOwner(address(this), address(currency), admin);
@@ -54,6 +68,35 @@ contract CorporateTreasury is ContribTreasury, ReentrancyGuard, ISpendingTreasur
         paid[invoice] = true;
         _pay(to, amount);
         emit Paid(msg.sender, id, invoice, to, amount);
+    }
+
+    function approveBuyback(bytes32 id, address seller, uint256 units, uint256 cost, uint256 end)
+        external
+        onlyOwner
+    {
+        require(id != 0 && bids[id].seller == address(0) && seller != address(0));
+        require(units > 0 && cost > 0 && cost <= available() && end > block.timestamp);
+        bids[id] = Bid(seller, units, cost, end, false);
+        committed += cost;
+        emit BuybackApproved(id, seller, units, cost, end);
+    }
+
+    function expireBuyback(bytes32 id) external {
+        Bid storage bid = bids[id];
+        require(bid.seller != address(0) && !bid.closed && block.timestamp >= bid.end);
+        bid.closed = true;
+        committed -= bid.cost;
+        emit Expired(id);
+    }
+
+    function acceptBuyback(bytes32 id) external nonReentrant {
+        Bid storage bid = bids[id];
+        require(msg.sender == bid.seller && !bid.closed && block.timestamp < bid.end);
+        bid.closed = true;
+        committed -= bid.cost;
+        share.safeTransferFrom(msg.sender, address(this), bid.units);
+        _pay(msg.sender, bid.cost);
+        emit Repurchased(id, msg.sender, bid.units, bid.cost);
     }
 
     function _pay(address to, uint256 amount) private {

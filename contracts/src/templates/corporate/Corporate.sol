@@ -22,6 +22,7 @@ contract Corporate is ContribRewardShare, ReentrancyGuard {
     uint256 public immutable maxSupply;
     uint256 public cumulativeIssued;
     uint256 public remainingRewards;
+    uint256 public rewardStock;
     uint256 public remainingFunding;
     uint256 public unallocated;
 
@@ -33,6 +34,7 @@ contract Corporate is ContribRewardShare, ReentrancyGuard {
         uint256 unallocated;
     }
 
+    event Retired(uint256 amount);
     event Configured(address indexed founder, uint256 cap);
 
     constructor(
@@ -96,12 +98,20 @@ contract Corporate is ContribRewardShare, ReentrancyGuard {
 
     function _rewardCapacity(address recipient) internal view override returns (uint256) {
         if (recipient == address(treasury)) revert InvalidInput();
-        return remainingRewards;
+        return remainingRewards + rewardStock;
     }
 
     function _deliverReward(address recipient, uint256 amount) internal override {
-        remainingRewards -= amount;
-        _issue(recipient, amount);
+        uint256 fromStock = Math.min(amount, rewardStock);
+        if (fromStock > 0) {
+            rewardStock -= fromStock;
+            _transfer(address(treasury), recipient, fromStock);
+        }
+        uint256 issuance = amount - fromStock;
+        if (issuance > 0) {
+            remainingRewards -= issuance;
+            _issue(recipient, issuance);
+        }
     }
 
     using Checkpoints for Checkpoints.Trace208;
@@ -110,6 +120,12 @@ contract Corporate is ContribRewardShare, ReentrancyGuard {
 
     function outstanding() public view returns (uint256) {
         return totalSupply() - balanceOf(address(treasury));
+    }
+
+    function retire(uint256 units) external onlyOwner {
+        if (units == 0 || units > availableQuota(Pool.TreasuryStock)) revert InvalidInput();
+        _burn(address(treasury), units);
+        emit Retired(units);
     }
 
     function _update(address from, address to, uint256 amount) internal override {
@@ -137,7 +153,8 @@ contract Corporate is ContribRewardShare, ReentrancyGuard {
     enum Pool {
         Unallocated,
         Rewards,
-        Funding
+        Funding,
+        TreasuryStock
     }
 
     struct Change {
@@ -194,7 +211,11 @@ contract Corporate is ContribRewardShare, ReentrancyGuard {
     );
 
     function availableQuota(Pool source) public view returns (uint256) {
-        if (source == Pool.Rewards) return remainingRewards - lockedRewards;
+        if (source == Pool.TreasuryStock) return balanceOf(address(treasury)) - rewardStock;
+        if (source == Pool.Rewards) {
+            // Only locks not covered by approved stock encumber unissued quota.
+            return Math.min(remainingRewards, remainingRewards + rewardStock - lockedRewards);
+        }
         if (source == Pool.Funding) {
             return remainingFunding - (block.timestamp < closes ? roundLeft : 0);
         }
@@ -208,8 +229,10 @@ contract Corporate is ContribRewardShare, ReentrancyGuard {
     {
         uint48 height = SafeCast.toUint48(block.number - 1);
         if (
-            source == target || amount == 0 || amount > availableQuota(source)
-                || bytes(purpose).length == 0 || outstandingAt(height) == 0
+            source == target || target == Pool.TreasuryStock
+                || (source == Pool.TreasuryStock && target != Pool.Rewards) || amount == 0
+                || amount > availableQuota(source) || bytes(purpose).length == 0
+                || outstandingAt(height) == 0
         ) revert InvalidInput();
         id = ++changeCount;
         uint256 voteEnd = block.timestamp + 1 days;
@@ -242,6 +265,11 @@ contract Corporate is ContribRewardShare, ReentrancyGuard {
             return;
         }
         if (p.amount > availableQuota(p.source)) revert InsufficientAllocation();
+        if (p.source == Pool.TreasuryStock) {
+            rewardStock += p.amount;
+            emit Reallocated(id, p.source, p.target, p.amount);
+            return;
+        }
         if (p.source == Pool.Rewards) remainingRewards -= p.amount;
         else if (p.source == Pool.Funding) remainingFunding -= p.amount;
         else unallocated -= p.amount;

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.24;
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import {stdStorage, StdStorage} from "forge-std/StdStorage.sol";
 import {ISpendingPolicy} from "../src/sdk/ISpendingPolicy.sol";
 import {Corporate} from "../src/templates/corporate/Corporate.sol";
 import {LifecycleTest} from "./Lifecycle.t.sol";
@@ -9,8 +8,6 @@ import {SingleOwner} from "../src/templates/governance/SingleOwner.sol";
 import {CorporateTreasury} from "../src/templates/corporate/CorporateTreasury.sol";
 
 contract SpendTest is LifecycleTest {
-    using stdStorage for StdStorage;
-
     function testInvoice() public {
         SingleOwner p = SingleOwner(address(t.spendingPolicy()));
         assertEq(p.treasury(), address(t));
@@ -84,7 +81,7 @@ contract SpendTest is LifecycleTest {
         p.approve(id);
         u.mint(address(t), 100e6);
         // Another commitment takes effect between approval and execution.
-        stdstore.target(address(t)).sig(t.committed.selector).checked_write(80e6);
+        t.approveBuyback("bid", bob, 10e6, 80e6, block.timestamp + 60);
         vm.expectRevert();
         p.execute(id);
         assertTrue(p.canExecute(id));
